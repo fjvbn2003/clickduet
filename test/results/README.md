@@ -47,6 +47,7 @@ Every run prints, before its results:
 | `0.1.0-arm64-docker-probes-run1.log` | `test/probes/keeper-learner.sh` | 10 ok, 0 failed, 206 s |
 | `0.1.0-arm64-docker-probes-run2.log` | the same | 10 ok, 0 failed, 205 s |
 | `dev-arm64-docker-default-init-retry.log` | s13 and s03 from a development run before clickduet set `initialization_retry_period`: the restarted follow needs 67203 ms to catch up | 10 ok, 0 failed |
+| `dev-arm64-docker-late-rejoin-default-tries.log` | A promote, then 150 s without the old lead, with Keeper's default `configuration_change_tries_count`: the promoted Keeper's log up to "was not accepted by Raft after 20 retries", and its cluster config afterwards (itself only). Three lines that named a directory of the development host or belonged to a mistake in the script were removed, and the stack trace was cut from the error line | no checks; a transcript |
 | `dev-arm64-docker-probe-newid.log` | An earlier form of the Keeper probe in which the promoted Keeper takes a new server id (4) and keeps the Raft port. It still exits 133 when the old voter returns | no checks; a transcript |
 
 The two `0.1.0` scenario runs and the two probe runs were made one after the

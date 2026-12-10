@@ -43,6 +43,24 @@ made on the day it is published, and this heading then gets that date.
 - `quadlet`: the two containers as Podman Quadlet units. Not measured.
 - `down`, `client`, `keeper`, `secret`, `version`.
 
+### Fixed after the first CI run (2026-12-10)
+
+The first run on GitHub's x86_64 runners (Docker and Podman) found these.
+
+- `rejoin` never finished when it came later than about 80 s after the
+  `promote`: the promoted Keeper had stopped offering the old lead its place
+  ("was not accepted by Raft after 20 retries"). Every Keeper config now sets
+  `configuration_change_tries_count` to 100000. `rejoin` waits up to 900 s
+  (was 300), explains the wait after 30 s, and a second `rejoin` continues
+  where a timed-out one stopped. New scenario s20.
+- `promote`, `up` and `guard` asked the peer once before treating it as
+  absent. They now ask three times, a second apart.
+- Test rig: on Podman the "link cut" left a route between the nodes through
+  the gateway of the node's own network. The rig's networks are now created
+  with `isolate=true` on Podman.
+- ShellCheck warnings in the test scripts (the development host had no
+  ShellCheck).
+
 ### Measured
 
 - ClickHouse 26.8.61.11 (`clickhouse/clickhouse-server:26.8`, linux/arm64) on
@@ -65,4 +83,7 @@ list is in [docs/design.md](docs/design.md#not-measured).
   peer first.
 - A planned change of roles stops writes for about 50 s, most of it
   ClickHouse's own shutdown.
+- A node that rejoins long after the promote waits for the lead's Keeper to
+  offer it its place. The pause between offers grows by 0.5 s each time: 15 s
+  when measured 150 s after the promote, not measured for hours or days.
 - The Raft port between the two Keepers has no authentication and no TLS.

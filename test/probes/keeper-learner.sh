@@ -17,7 +17,7 @@
 # The probe REPORTS what Keeper does. The checks marked ok/FAIL say whether Keeper still
 # behaves the way clickduet 0.1.0 assumes; "same" is expected to end with a dead Keeper.
 set -u
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 . test/lib.sh
 
 D="$WORK/probe"
@@ -98,7 +98,7 @@ pair() { # a fresh voter (1) and learner (2) with 40 znodes written through the 
 }
 
 p1_to_p4() { echo "== p1 a voter and a learner"
-  local t0 t out ts= want
+  local t0 t out ts="" want
   t0=$(ms); pair || { bad "the pair did not come up"; return 1; }
   echo "  pair up and 40 znodes on both after $(( $(ms) - t0 )) ms"
   line 1; line 2
@@ -182,7 +182,8 @@ echo "# image:    $IMG, id $($CT image inspect --format '{{.Id}}' "$IMG" 2>/dev/
 echo "# keeper:   $($CT run --rm --entrypoint /usr/bin/clickhouse "$IMG" keeper --version 2>/dev/null | head -1)"
 T0=$(ms)
 p1_to_p4
-for how in ${*:-same newport}; do p5_p6 "$how"; done
+[ $# -gt 0 ] || set -- same newport
+for how in "$@"; do p5_p6 "$how"; done
 clean
 echo "== $PASS ok, $FAIL failed, $(( ($(ms) - T0) / 1000 )) s wall time"
 [ "$FAIL" = 0 ]
