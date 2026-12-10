@@ -1,0 +1,55 @@
+# s00c probe, promoted Keeper takes server id 4  2026-12-10T17:59:13Z
+# host: Darwin 25.5.0 arm64; docker 29.7.2; image clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
+== 1. k1 voter (id 1), k2 learner (id 2); 40 znodes through k1
+  k1: container=running/0 ruok=[imok] mntr state=[standalone] config=[server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1 ] last_log_idx=132 last_log_term=1 last_committed_log_idx=132 
+  k2: container=running/0 ruok=[imok] mntr state=[standalone] config=[server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1 ] last_log_idx=134 last_log_term=1 last_committed_log_idx=134 
+  znodes: k1 40, k2 40
+== 2. kill k1; force-recover k2 alone as server id 4
+k2 writable 2587 ms after docker run --force-recovery
+    2026.12.10 17:59:21.991383 [ 1 ] {} <Warning> KeeperServer: This instance is in recovery mode. Until the quorum is restored, no requests should be sent to any of the cluster instances. This instance will start accepting 
+    2026.12.10 17:59:21.994179 [ 1 ] {} <Information> RaftInstance: peer 4: DC ID 0, cdp-k2:9234, voting member, 1
+    my id: 4, voting_member
+    2026.12.10 17:59:23.951782 [ 26 ] {} <Information> RaftInstance: [VOTE INIT] my id 4, my role candidate, term 2, log idx 138, log term 1, priority (target 1 / mine 1)
+    2026.12.10 17:59:23.954441 [ 26 ] {} <Information> RaftInstance: [BECOME LEADER] appended new config at 139
+    peer 4, DC ID 0, cdp-k2:9234, voting member, regular member, 1
+    my id: 4, leader: 4, term: 2
+    2026.12.10 17:59:23.954645 [ 43 ] {} <Information> KeeperServer: Recovery is done. You can continue using cluster normally.
+  k2: container=running/0 ruok=[imok] mntr state=[standalone] config=[server.4=cdp-k2:9234;participant;1 ] last_log_idx=206 last_log_term=2 last_committed_log_idx=206 
+  znodes on k2: 60 (40 before the kill + 20 after the recovery)
+== 3. restart k2 without the flag, then the old voter k1 comes back (old data, old config: it is the voter, k2 is its learner id 2)
+ after 5 s:
+  k1: container=running/0 ruok=[imok] mntr state=[follower] config=[server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1 ] last_log_idx=145 last_log_term=10 last_committed_log_idx=145 
+  k2: container=exited/133 ruok=[(no answer: [Errno 61] Connection refused)] mntr state=[] config=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running ] 
+ after 10 s:
+  k1: container=running/0 ruok=[imok] mntr state=[standalone] config=[server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1 ] last_log_idx=147 last_log_term=10 last_committed_log_idx=147 
+  k2: container=exited/133 ruok=[(no answer: [Errno 61] Connection refused)] mntr state=[] config=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running ] 
+ after 20 s:
+  k1: container=running/0 ruok=[imok] mntr state=[standalone] config=[server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1 ] last_log_idx=149 last_log_term=10 last_committed_log_idx=149 
+  k2: container=exited/133 ruok=[(no answer: [Errno 61] Connection refused)] mntr state=[] config=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running ] 
+ after 30 s:
+  k1: container=running/0 ruok=[imok] mntr state=[standalone] config=[server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1 ] last_log_idx=151 last_log_term=10 last_committed_log_idx=151 
+  k2: container=exited/133 ruok=[(no answer: [Errno 61] Connection refused)] mntr state=[] config=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running ] 
+write on k1: []  write on k2: [Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running]
+  znodes: k1 41, k2 0;  k2 n60=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running] n901=[Error response from daemon: container c3420633f2ec95a644f2fc] n902=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running]
+  k1 log (last 40 s, Raft lines about the peer):
+       4   DC ID 0, cdp-k2:9234, learner, regular member, 1
+       4   DC ID 0, cdp-k1:9234, voting member, regular member, 1
+       3   [ 26 ] {} <Information> RaftInstance: the response is from an unknown peer 4
+       2   [ 40 ] {} <Warning> RaftInstance: peer (2) response error: failed to resolve host cdp-k2 due to error 1, Host not found (authoritative)
+       2   [ 38 ] {} <Warning> RaftInstance: peer (2) response error: failed to resolve host cdp-k2 due to error 1, Host not found (authoritative)
+       2   [ 35 ] {} <Information> RaftInstance: the response is from an unknown peer 4
+  k2 log (last 40 s, Raft lines):
+       4   [ 28 ] {} <Warning> RaftInstance: snp idx 208 term 2
+       2   [ 28 ] {} <Warning> RaftInstance: deny, req term 4, my term 4, req log idx 140, my log idx 214, receiving snapshot FALSE
+       2   [ 28 ] {} <Warning> RaftInstance: [LOG XX] req log idx: 140, req log term: 4, my last log idx: 214, my log (140) term: 2
+       1   const&, bool) @ 0x000000001bd9c280
+       1   const&) @ 0x000000001bda9870
+       1   boost::system::error_code const&, unsigned long) @ 0x000000001e939a78
+       1   boost::asio::detail::read_op<boost::asio::basic_stream_socket<boost::asio::ip::tcp, boost::asio::any_io_executor>, boost::asio::mutable_buffer, boost::asio::mutable_buffer const*, boost::asio::detail::transfer_all_t, std::__bind
+       1   bool) @ 0x000000001bdc65ac
+== 4. rejoin: k1 wiped, comes back as a learner with a new id (5); k2's raft_configuration is edited while k2 runs
+k1 has 0 znodes, k2 has 0, 54578 ms after k1 started empty (k2 was not restarted)
+  k1: container=running/0 ruok=[] mntr state=[] config=[Coordination::Exception: All connection tries failed while connecting to ZooKeeper. nodes: 127.0.0.1:9181 Poco::Exception. Code: 1000, e.code() = 111, Connectio] 
+  k2: container=exited/133 ruok=[(no answer: [Errno 61] Connection refused)] mntr state=[] config=[Error response from daemon: container c3420633f2ec95a644f2fc43558270e94f035f1f6c475243cc4b0b790f459be0 is not running ] 
+  k2 mntr: 
+== done

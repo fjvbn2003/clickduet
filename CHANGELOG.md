@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to clickduet are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version
+numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+While the version is 0.x, any release may change commands, options or output.
+
+## [Unreleased]
+
+Nothing yet.
+
+## [0.1.0] - not tagged yet
+
+The first version. As of 2026-12-11 the code and the measurements below are
+complete and the repository has not been published. The tag `v0.1.0` will be
+made on the day it is published, and this heading then gets that date.
+
+### Added
+
+- `up`: starts one node, two containers from the one ClickHouse image: the
+  server and a ClickHouse Keeper. The lead's Keeper is the only voter, the
+  follow's a learner. Each server uses the Keeper on its own node. A lead
+  that finds its peer promoted does not start Keeper (`--strict-boot`,
+  `--alone` for the case where the peer cannot be asked).
+- `join`: on a follow, creates the peer's replicated tables from their
+  definitions.
+- `status`: roles and epochs of both nodes, Keeper membership, read-only
+  tables, queue sizes, and one quorum insert timed end to end. Exit 0
+  healthy, 1 degraded. Says so when both nodes claim to lead.
+- `verify`: compares the replicated tables of the two nodes by their parts,
+  falling back to counts and hashes per partition. `--json`, `--wait`.
+- `promote --accept-data-loss`: on the follow, when the lead is lost.
+  Force-recovers the learner Keeper as the only voter on the next epoch's
+  Raft port. Refuses while the lead answers (`--force`).
+- `rejoin`: makes a node follow the peer that was promoted. Parts the
+  promoted node does not know are set aside, never deleted. `--wipe` refills
+  an emptied node.
+- `salvage`: counts the rows in the set-aside parts that the tables do not
+  have; `--apply` inserts them.
+- `guard`: exit 1 on a superseded lead, for a unit's `ExecStartPre`.
+- `bundle` and `load`: the image and the program in one file with checksums,
+  for hosts without internet access.
+- `quadlet`: the two containers as Podman Quadlet units. Not measured.
+- `down`, `client`, `keeper`, `secret`, `version`.
+
+### Measured
+
+- ClickHouse 26.8.61.11 (`clickhouse/clickhouse-server:26.8`, linux/arm64) on
+  Docker 29.7.2 under macOS, both nodes on one machine.
+- The scenario suite and the Keeper probes, two complete runs each. Pass
+  counts, wall times and every number quoted in the documentation are in
+  [docs/scenarios.md](docs/scenarios.md); the raw output is in
+  [test/results/](test/results/).
+
+### Not measured
+
+Two separate hosts, x86_64, Podman, SELinux, the Quadlet units under systemd,
+TLS between the nodes, other ClickHouse versions, the CI workflow. The full
+list is in [docs/design.md](docs/design.md#not-measured).
+
+### Known problems
+
+- A superseded lead whose containers are restarted by the runtime accepts
+  writes again until `rejoin` is run on it. Only `up` and `guard` ask the
+  peer first.
+- A planned change of roles stops writes for about 50 s, most of it
+  ClickHouse's own shutdown.
+- The Raft port between the two Keepers has no authentication and no TLS.

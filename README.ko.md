@@ -1,0 +1,212 @@
+# clickduet
+
+**서버 두 대**만으로 ClickHouse 를 복제 구성으로 운영하는 도구입니다. 세 번째
+노드도, 공유 볼륨도, Kubernetes 도 쓰지 않습니다. 서버마다 컨테이너 두 개를
+Podman 이나 Docker 로 띄우며, 도구는 Python 파일 하나입니다.
+
+[English](README.md)
+
+> **먼저 읽어 주십시오.**
+>
+> - clickduet 은 스스로 절체하지 **않습니다**. 투표권을 가진 Keeper 가 있는
+>   서버(*lead*)가 죽으면 다른 서버(*follow*)는 `SELECT` 에는 계속 답하고
+>   `INSERT` 는 거부합니다. 사람이 그 서버에서 `clickduet promote` 를 실행해야
+>   쓰기가 다시 열립니다. 노드 두 대로는 상대가 죽은 것인지 선이 끊긴 것인지
+>   구별할 수 없고, 이 도구는 구별하는 척하지 않습니다.
+> - promote 를 하면 옛 lead 가 마지막 순간에 받아 준 INSERT 를 **잃을 수
+>   있습니다**. 잃었는지 아닌지를 승격된 노드는 알 수 없습니다.
+> - **스플릿 브레인이 생길 수 있습니다.** 링크가 끊긴 동안 promote 를 하거나,
+>   promote 뒤에 옛 lead 가 저절로 다시 뜨면 두 서버가 모두 쓰기를 받습니다.
+>   `status` 가 이를 보여 주고 `rejoin` 과 `salvage` 로 수습하지만, 막아 주는
+>   장치는 없습니다.
+> - 0.1.0 은 **한 대의 기계**(arm64, Docker)에서 두 노드를 컨테이너로 띄워
+>   측정했습니다. 실제 서버 두 대, x86_64, Podman 은 **미실측**입니다.
+>   [미실측](#미실측) 절을 보십시오.
+>
+> 작은 것이라도 세 번째 기계를 구할 수 있다면 Keeper 를 세 대로 구성하십시오.
+> 그것이 공식 구성이고, 사람 없이 절체됩니다.
+
+## 누구를 위한 도구인가
+
+온프렘에서 ClickHouse 를 운영합니다. 서버는 두 대를 받았습니다. Kubernetes 는
+쓸 수 없고 공유 스토리지도 없으며, 조정 서비스만을 위한 세 번째 기계는
+승인되지 않습니다. 그래도 두 서버가 모든 데이터를 갖고, 한 대가 죽어도
+서비스가 이어지기를 바랍니다.
+
+## 다른 방법은 왜 안 되는가
+
+| 방법 | 서버 두 대에 맞지 않는 이유 |
+|---|---|
+| ClickHouse Keeper 세 대 | 세 번째 기계가 필요합니다. 한 서버에 두 대를 올리면 그 서버를 잃을 때 과반도 잃습니다. |
+| 투표하는 Keeper 두 대 | 둘의 과반은 둘입니다. 어느 서버를 잃어도 쓰기가 전부 멈춥니다. 한 대만 투표할 때보다 나쁩니다. |
+| 한 서버에만 Keeper 한 대 | 그 서버를 잃으면 Keeper 상태가 사라집니다. 남은 서버에는 데이터만 있고 복제 메타데이터가 없습니다. |
+| 독립된 서버 두 대에 `Distributed` 테이블로 양쪽에 쓰기 | Keeper 는 필요 없지만, 쓰기를 놓친 쪽을 고쳐 주는 것이 없고 양쪽에 걸친 중복 제거도 없습니다. |
+| 비동기 복사(`clickhouse-backup`, cron 으로 `remote()`) | 두 번째 서버가 아니라 두 번째 사본입니다. 주기만큼 뒤처지고 쓰기를 받지 못합니다. |
+
+clickduet 은 **투표하는 Keeper 한 대와 learner 한 대**를 띄웁니다. learner 는
+Keeper 로그를 받기만 하고 투표하지 않으므로, 투표자 혼자서 과반입니다. 투표자가
+있는 서버를 잃으면 `promote` 가 learner 를 강제 복구해 유일한 투표자로 만듭니다.
+이것이 실제로 되는지, 옛 투표자가 돌아오면 무엇이 잘못되는지를 먼저 측정했고,
+설계는 그 측정을 따랐습니다([docs/design.md](docs/design.md)).
+
+## 동작 방식
+
+```
+ 서버 1 (lead)                                  서버 2 (follow)
+ +--------------------------+                   +--------------------------+
+ | clickduet        server  |<--- 9000, 9009 -->| clickduet        server  |
+ |    | 9181 (노드 내부망)  |                   |    | 9181 (노드 내부망)  |
+ | clickduet-keeper  VOTER  |<--- 9234/9235 --->| clickduet-keeper LEARNER |
+ +--------------------------+       Raft        +--------------------------+
+```
+
+- 테이블은 `ReplicatedMergeTree` 입니다. 한 쌍이 정상인 동안 **두 서버 모두
+  읽기와 쓰기를 받습니다.** "lead" 는 투표하는 Keeper 가 어느 쪽에 있는지를
+  가리킬 뿐입니다.
+- 각 서버는 자기 노드의 Keeper 와만 통신합니다. Keeper 의 클라이언트 포트는
+  링크를 건너지 않습니다.
+- `promote` 는 한 쌍의 *epoch* 를 올리고 Keeper 를 두 Raft 포트 중 다른 쪽으로
+  옮깁니다. 돌아온 옛 lead 가 승격된 Keeper 에 닿지 못하게 하려는 것입니다.
+  같은 포트에 두면 옛 투표자의 첫 메시지에 승격된 Keeper 가 이미 적용한 로그를
+  되돌리다가 종료하는 것을 실측했습니다.
+
+## 빠른 시작
+
+서버마다 필요한 것: Podman 또는 Docker, Python 3.6 이상, 이미지
+`clickhouse/clickhouse-server:26.8`. 포트 9000, 9009, 9234, 9235 는 두 서버
+사이에서만 열어 둡니다. 도구는 `bin/clickduet` 파일 하나가 전부입니다. 이
+파일을 두 서버에 복사해 `PATH` 에 두면 됩니다.
+
+```sh
+# 한 서버에서 한 번 만들고, 파일을 다른 서버로 복사합니다
+umask 077; clickduet secret > pair.secret
+
+# 서버 1 (192.0.2.11)
+clickduet up --node-id 1 --role lead   --advertise 192.0.2.11 --peer 192.0.2.12 --secret-file pair.secret
+
+# 서버 2 (192.0.2.12)
+clickduet up --node-id 2 --role follow --advertise 192.0.2.12 --peer 192.0.2.11 --secret-file pair.secret
+
+clickduet status
+clickduet client          # 로컬 관리자 계정의 clickhouse-client
+```
+
+```sql
+CREATE DATABASE app ON CLUSTER duet;
+CREATE TABLE app.events ON CLUSTER duet (ts DateTime, id UInt64, body String)
+  ENGINE = ReplicatedMergeTree ORDER BY (ts, id);
+```
+
+인터넷이 막힌 서버에는 이미지와 프로그램을 파일 하나로 가져갑니다. 연결된
+기계에서 `clickduet bundle`, 서버에서 `clickduet load` 를 실행합니다. 장애 대응을
+포함한 전체 순서는 [examples/README.md](examples/README.md) 에 있습니다.
+
+## 명령
+
+| 명령 | 하는 일 |
+|---|---|
+| `up` | 이 노드(서버와 Keeper)를 띄우고 한 쌍에 합류합니다. 그사이 상대가 승격되었으면 lead 는 Keeper 를 띄우지 않습니다. |
+| `status` | 역할, epoch, Keeper 구성원, 읽기 전용 테이블, 복제 큐, 그리고 쿼럼 INSERT 한 건의 왕복 시간. 정상이면 0, 아니면 1 로 끝납니다. |
+| `verify` | 두 노드의 복제 테이블을 비교합니다. 같으면 0, 다르면 1, 비교할 수 없으면 2. `--json`. |
+| `promote --accept-data-loss` | lead 를 잃었을 때 follow 에서 실행합니다. 이 노드가 lead 가 됩니다. |
+| `rejoin` | 돌아온 옛 lead 에서(디스크를 잃은 follow 는 `--wipe` 와 함께) 실행합니다. 상대를 따르게 됩니다. 상대가 모르는 파트는 지우지 않고 따로 빼 둡니다. |
+| `salvage` | 빼 둔 파트 안에서 테이블에 없는 행을 셉니다. `--apply` 는 그 행을 넣습니다. |
+| `join` | follow 에서 상대의 복제 테이블을 만듭니다. |
+| `guard` | 이 lead 가 밀려났으면 1 로 끝납니다. systemd 유닛의 `ExecStartPre` 용입니다. |
+| `bundle`, `load` | 이미지와 프로그램을 체크섬이 붙은 파일 하나로 오프라인 호스트에 옮깁니다. |
+| `quadlet` | 이 노드의 Podman Quadlet 유닛을 씁니다. **미실측.** |
+| `down` | 이 노드의 컨테이너를 지웁니다. 데이터와 설정은 남습니다. |
+| `client`, `keeper` | 이 노드의 `clickhouse-client`, Keeper 네 글자 명령. |
+| `secret`, `version` | 새 공유 비밀값, 버그 보고에 붙일 버전 정보. |
+
+## 장애별 동작
+
+ClickHouse 26.8.61.11 로 측정했고, 반복한 시나리오는 중앙값입니다. 두 번의
+실행을 모두 담은 표는 [docs/scenarios.md](docs/scenarios.md) 에 있습니다.
+
+| 상황 | 일어나는 일 | 실측 (1차 / 2차) |
+|---|---|---|
+| 두 노드 정상 | 양쪽 모두 읽기와 쓰기를 받습니다. | `status` 의 쿼럼 INSERT: lead 에서 중앙값 57 / 60 ms, follow 에서 56 / 60 ms (s01) |
+| follow 가 죽음 | lead 는 쓰기를 계속 받습니다(INSERT 80건 중 80건). follow 는 돌아오면 스스로 따라잡습니다. | 컨테이너를 다시 띄운 뒤 6.4 / 10.8 초에 따라잡음 (s03) |
+| follow 가 없는 동안 lead 가 100만 행을 쓰고 병합 | 병합된 파트를 받아 옵니다. | 컨테이너 시작 뒤 5.7 / 5.6 초에 전체 행 확보 (s11) |
+| follow 가 디스크를 잃음 | `rejoin --wipe` 가 다시 채웁니다. | 200만 행(15.62 MiB): 6.6 / 5.4 초 (s12) |
+| lead 의 컨테이너가 죽음 | follow 의 INSERT 는 실패하고 `SELECT` 는 계속 됩니다. 절체는 없습니다. | 첫 오류까지 5.2 / 5.1 초, 모든 테이블이 읽기 전용이 되기까지 5.3 / 5.2 초 (5회 중앙값, s04) |
+| 링크가 끊김 | lead 는 쓰기를 계속 받습니다. follow 는 위보다 늦게 읽기 전용이 됩니다. | 17.6 ~ 30.1 초 뒤 읽기 전용, 중앙값 29.9 / 29.9 초. 링크 복구 뒤 0.4 / 0.5 초에 다시 쓰기 가능 (s05) |
+| follow 에서 `promote` | follow 가 lead 가 되어 쓰기를 받습니다. | 명령 시작부터 종료 코드 0 까지 20.4 / 20.6 초 (3회 중앙값, s06) |
+| ... 그때 잃은 것 | 응답까지 받은 단건 INSERT 중 promote 직후 승격 노드에 없던 것. | 180, 161, 159건 중 0, 1, 4건 / 172, 151, 155건 중 0, 2, 4건 (s06) |
+| 옛 lead 의 기계가 부팅됨 | **다시 쓰기를 받습니다.** 승격된 Keeper 는 영향을 받지 않습니다. | 컨테이너 시작 뒤 5.6 ~ 6.0 초에 첫 INSERT 성공 (s06, s15) |
+| 옛 lead 에서 `rejoin`, 이어서 `salvage --apply` | 승격 노드를 따르게 됩니다. 상대가 모르는 파트는 따로 빼 두고, 한 쌍에 없던 행만 넣습니다. | `rejoin` 16.6 ~ 29.8 초, 중앙값 29.4 / 29.4 초. 그 뒤 응답받은 행 누락 0, 중복 0 (6회 모두, s08, s09) |
+| 스플릿 브레인(링크 단절 중 promote, 양쪽이 50행씩 받음) | 양쪽 `status` 가 `BOTH NODES SAY LEAD` 를 표시합니다. epoch 가 낮은 쪽에서 `rejoin`, `salvage --apply`. | 양쪽 150행, 중복 0. 옛 lead 가 새 행을 기존 행과 병합해 둔 경우에도 같음 (s10) |
+| 계획된 역할 교체 | `down`, `promote`, `rejoin`. 잃는 것 없음. | 어느 노드도 쓰기를 받지 않은 시간 49.8 / 49.6 초 (s14) |
+| 한 노드가 내려간 동안 `ON CLUSTER` DDL | 타임아웃 오류로 돌아옵니다. 살아 있는 노드에는 테이블이 생기고, 다른 노드는 돌아와서 실행합니다. | 노드의 컨테이너 시작 뒤 5.8 / 5.7 초에 대기 중이던 문장 실행 (s16) |
+| 한 노드가 내려간 동안 `insert_quorum = 2` | INSERT 가 실패하지만, 그 행은 로컬 복제본에 들어가 있습니다. | `insert_quorum_timeout`(5초로 설정) 뒤 실패: 5.2 / 5.1 초 (s17) |
+
+lead 가 없는 동안 follow 에서 애플리케이션이 받는 오류 원문입니다.
+
+```
+Code: 999. ... Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)
+Code: 242. ... Table is in readonly mode: replica_path=/clickhouse/tables/1/app/w/replicas/n2. (TABLE_IS_READ_ONLY)
+```
+
+클라이언트 기본값으로는 `INSERT` 가 이렇게 빨리 실패하지 않습니다. 26.8 에서
+`insert_keeper_max_retries` 는 20 이고 `async_insert` 가 켜져 있어, 같은
+`INSERT` 가 각각 약 143 초와 120 초 뒤에야 돌아왔습니다(s04). 애플리케이션에
+자체 재시도가 있다면 `insert_keeper_max_retries = 0` 으로 두십시오.
+
+## 시험 환경
+
+| | |
+|---|---|
+| clickduet | 0.1.0 |
+| ClickHouse | 26.8.61.11, 이미지 `docker.io/clickhouse/clickhouse-server:26.8`, linux/arm64, id `sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6` |
+| 런타임 | Docker 29.7.2 (Docker Desktop, 커널 7.0.12-linuxkit, CPU 10개, 7.7 GiB) |
+| 호스트 | macOS 26.5.2, Darwin 25.5.0, arm64, bash 3.2.57, Python 3.9.6 |
+| 구성 | 두 노드를 한 기계에: 컨테이너 네 개, 링크 역할의 네트워크 하나 |
+| 실행 | 시나리오 전체 2회(검사 133개와 132개, 실패 0, 1387초와 1339초), Keeper 탐침 2회(각 10개, 실패 0). 2026-12-10 UTC |
+
+원자료: [test/results/](test/results/).
+
+## 알려진 한계
+
+- 자동 절체가 없습니다. 설계상 그렇습니다. 사람이 `promote` 를 실행합니다.
+- lead 를 잃고 아무도 승격하지 않은 동안 follow 는 읽기 전용입니다.
+- promote 는 이미 응답한 INSERT 를 잃을 수 있습니다. 잃으면 안 되는 INSERT 에
+  `insert_quorum = 2` 를 주면 그 틈이 닫히지만, 상대 노드가 내려가 있는 동안에는
+  그 INSERT 가 실패합니다(s17).
+- 밀려난 lead 를 막는 장치(펜싱)가 없습니다. 그 기계가 부팅되면 런타임이
+  컨테이너를 다시 띄우고, 몇 초 안에 쓰기를 다시 받습니다(s06). 노드는 상대에게
+  먼저 물어보는 `clickduet up` 으로 띄우고, `rejoin` 이 끝나기 전에는 옛 lead 로
+  애플리케이션이 가지 않게 하십시오.
+- `salvage` 는 행 전체를 비교합니다. 똑같은 행은 한 번으로 세고, 그사이 한 쌍이
+  바꾼 행은 옛 모습으로 다시 들어갑니다.
+- 계획된 역할 교체(`down`, `promote`, `rejoin`)는 약 50 초 동안 쓰기가
+  멈춥니다(s14).
+- Raft 포트에는 인증이 없습니다. 상대 서버에서만 닿게 방화벽으로 막으십시오
+  ([SECURITY.md](SECURITY.md)).
+- 샤드 하나에 복제본 둘입니다. 0.1.0 은 노드 사이에 TLS 를 쓰지 않습니다.
+
+## 미실측
+
+- **서로 다른 호스트 두 대.** 특히 두 노드가 게시된 포트로 서로 닿을 때의
+  `CREATE ... ON CLUSTER`. 복제와 도구 자체의 명령은 여기에 기대지 않습니다.
+  이 구성에서 `ON CLUSTER` 가 되지 않으면 한 노드에서 테이블을 만들고 다른
+  노드에서 `clickduet join` 을 실행하십시오.
+- **x86_64.** amd64 이미지는 AVX2(x86-64-v3)가 있는 CPU 가 필요합니다.
+- **Podman**(rootless, rootful), SELinux, 호스트 디렉터리 볼륨.
+- **systemd 아래의 Quadlet 유닛과 `guard`.**
+- 수십 MB 를 넘는 데이터, 지속 부하, 분리 중의 스키마 변경, 26.8.61.11 이외의
+  ClickHouse 버전과 업그레이드.
+- `.github/workflows/ci.yml` 의 CI 는 한 번도 실행되지 않았습니다.
+
+## 문서
+
+- [examples/README.md](examples/README.md): 서버 두 대에서 쓰는 순서.
+- [docs/design.md](docs/design.md): 투표자 한 대와 learner 한 대를 고른 근거,
+  탐침 결과, `promote`, `rejoin`, `salvage` 의 동작, 한계.
+- [docs/scenarios.md](docs/scenarios.md): 모든 시나리오와 수치.
+- [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md),
+  [CHANGELOG.md](CHANGELOG.md).
+
+## 라이선스
+
+MIT No Attribution. [LICENSE](LICENSE) 를 보십시오.

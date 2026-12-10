@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+
+# the test rig's work directory: the shared secret, per-node config, scratch files
+.work/
+
+# secrets an operator may create next to the tool while following the README
+*.secret
+
+# bundles made with `clickduet bundle` (hundreds of megabytes)
+clickduet-bundle*.tar
+
+# editors and operating systems
+.DS_Store
+*.swp
+.idea/
+.vscode/

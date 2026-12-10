@@ -1,0 +1,137 @@
+# Test rig: two clickduet nodes on one container host. Each node is two containers
+# (server and Keeper) on its own network, plus a shared "link" network that stands
+# in for the wire between two servers. Cutting the link is the partition. The nodes
+# are started with the real `clickduet up`, so the scenarios exercise the same path
+# an operator uses.
+# shellcheck shell=bash
+CT=${CLICKDUET_RUNTIME:-podman}
+# no podman on this host (a Mac with Docker Desktop, for one) but docker is there: use it
+if [ -z "${CLICKDUET_RUNTIME:-}" ] && ! command -v podman >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then CT=docker; fi
+IMG=${CLICKDUET_IMAGE:-docker.io/clickhouse/clickhouse-server:26.8}
+KA=${CLICKDUET_TEST_KPORT_A:-19181}     # 127.0.0.1 ports for Keeper's four-letter commands
+KB=${CLICKDUET_TEST_KPORT_B:-29181}
+LINK_SUBNET=10.97.0.0/24
+IP_A=10.97.0.11;  IP_B=10.97.0.12       # servers on the link
+KIP_A=10.97.0.21; KIP_B=10.97.0.22      # Keepers on the link
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=${CLICKDUET_TEST_DIR:-$ROOT/.work}
+M="python3 $ROOT/bin/clickduet"
+UP_EXTRA=${CLICKDUET_UP_EXTRA:-}
+export CLICKDUET_RUNTIME=$CT CLICKDUET_IMAGE=$IMG
+
+# ct_rm SECONDS NAME...: remove containers, giving each SECONDS to stop first.
+# `podman rm` takes the grace period itself (-t); `docker rm` has no such option.
+ct_rm() {
+  local t=$1 c rc=0; shift
+  for c in "$@"; do
+    if [ "$CT" = docker ]; then $CT stop -t "$t" "$c" >/dev/null 2>&1; $CT rm -f -v "$c" >/dev/null 2>&1 || rc=1
+    else $CT rm -f -t "$t" "$c" >/dev/null 2>&1 || rc=1; fi
+  done
+  return $rc
+}
+
+# now_ns: nanoseconds since the epoch. `date +%s%N` where date knows %N; a date that
+# does not know it prints something that is not a number: then perl, then python3.
+case "$(date +%s%N 2>/dev/null)" in
+  ''|*[!0-9]*)
+    if perl -MTime::HiRes -e 1 >/dev/null 2>&1; then
+      now_ns() { perl -MTime::HiRes=gettimeofday -e '($s, $u) = gettimeofday; printf "%d%06d000\n", $s, $u'; }
+    else
+      now_ns() { python3 -c 'import time; print(int(time.time() * 1000000) * 1000)'; }
+    fi ;;
+  *) now_ns() { date +%s%N; } ;;
+esac
+ms() { echo $(( $(now_ns) / 1000000 )); }
+
+# median of the numbers given as arguments (integer; the lower middle for an even count)
+median() { printf '%s\n' "$@" | sort -n | awk '{ a[NR] = $1 } END { if (NR) print a[int((NR + 1) / 2)] }'; }
+
+rig_down() {
+  ct_rm 5 cd-a cd-b cd-a-keeper cd-b-keeper
+  $CT volume rm -f cd-a-data cd-b-data cd-a-keeper-data cd-b-keeper-data >/dev/null 2>&1
+  $CT network rm cd-link cd-lan-a cd-lan-b >/dev/null 2>&1
+  rm -rf "$WORK/conf-a" "$WORK/conf-b"
+  return 0
+}
+
+link_arg() { # podman and docker spell "this network, this address" differently
+  if [ "$CT" = docker ]; then echo "--network=name=cd-link,ip=$1"; else echo "--network=cd-link:ip=$1"; fi
+}
+
+node_opts() { # the options that describe node a|b on the rig
+  local n=$1 id kport ip kip peer pip pkip
+  if [ "$n" = a ]; then id=1 kport=$KA ip=$IP_A kip=$KIP_A peer=b pip=$IP_B pkip=$KIP_B
+  else id=2 kport=$KB ip=$IP_B kip=$KIP_B peer=a pip=$IP_A pkip=$KIP_A; fi
+  # The peer's names are fixed addresses (--add-host), as they would be between two real servers:
+  # a peer that is down then fails to connect; it does not fail to resolve.
+  echo "--name cd-$n --node-id $id --advertise cd-$n --advertise-keeper cd-$n-keeper --peer cd-$peer --peer-keeper cd-$peer-keeper" \
+       "--secret-file $WORK/secret --conf $WORK/conf-$n --network cd-lan-$n --publish 127.0.0.1::9000 --keeper-port $kport --raft-bind none" \
+       "--run-arg=--add-host=cd-$peer:$pip --run-arg=--add-host=cd-$peer-keeper:$pkip" \
+       "--server-run-arg=$(link_arg "$ip") --keeper-run-arg=$(link_arg "$kip") --low-memory $UP_EXTRA"
+}
+# shellcheck disable=SC2046
+node_up() { local n=$1; shift; $M up $(node_opts "$n") "$@"; }   # the real `clickduet up`
+Ma() { local c=$1; shift; $M "$c" --name cd-a --conf "$WORK/conf-a" "$@"; }
+Mb() { local c=$1; shift; $M "$c" --name cd-b --conf "$WORK/conf-b" "$@"; }
+Mn() { local n=$1 c=$2; shift 2; $M "$c" --name "cd-$n" --conf "$WORK/conf-$n" "$@"; }
+
+# q NODE [client options]: SQL as the local admin, through the client inside the server container.
+# async_insert is switched off so that an INSERT answers when the row is written, not when a buffer is flushed.
+# No stdin is handed to the client: with stdin open, an INSERT waits for rows on it even when the
+# statement already carries its VALUES, and never returns when nobody closes that stdin.
+q() { local n=$1; shift; $CT exec "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 "$@" </dev/null; }
+# qin: the same, reading the query or the rows from stdin
+qin() { local n=$1; shift; $CT exec -i "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 "$@"; }
+# qd: like q with the server's defaults untouched (async_insert = 1 in 26.8)
+qd() { local n=$1; shift; $CT exec "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml "$@" </dev/null; }
+# err1: the line of an error output that carries the server's code and text
+err1() { grep -m1 -E 'Code: [0-9]+' | sed 's/^Received exception from server[^:]*: *//' | cut -c1-"${1:-420}"; }
+
+# waitq NODE SQL EXPECTED [SECONDS] -> prints elapsed ms, fails on timeout. Each try starts a client.
+waitq() {
+  local n=$1 sql=$2 want=$3 limit=${4:-60} t0
+  t0=$(ms)
+  while :; do
+    [ "$(q "$n" -q "$sql" 2>/dev/null)" = "$want" ] && { echo $(( $(ms) - t0 )); return 0; }
+    [ $(( $(ms) - t0 )) -ge $(( limit * 1000 )) ] && return 1
+    sleep 0.05
+  done
+}
+
+# synced [SECONDS]: both replicas have nothing left in their replication queues, twice in a row
+queues() { printf '%s/%s' "$(q a -q 'select sum(queue_size) + sum(is_readonly) from system.replicas' 2>/dev/null)" "$(q b -q 'select sum(queue_size) + sum(is_readonly) from system.replicas' 2>/dev/null)"; }
+synced() { local i n=0; for i in $(seq $(( ${1:-60} * 4 ))); do if [ "$(queues)" = 0/0 ]; then n=$((n+1)); [ $n -ge 2 ] && return 0; else n=0; fi; sleep 0.25; done; return 1; }
+
+wait_healthy() { local i; for i in $(seq 90); do Ma status >/dev/null 2>&1 && Mb status >/dev/null 2>&1 && return 0; sleep 1; done; echo "not healthy:" >&2; Ma status >&2; Mb status >&2; return 1; }
+
+rig_up() {
+  rig_down; mkdir -p "$WORK"
+  $CT network create --subnet $LINK_SUBNET cd-link >/dev/null
+  $CT network create cd-lan-a >/dev/null
+  $CT network create cd-lan-b >/dev/null
+  [ -s "$WORK/secret" ] || (umask 077; $M secret > "$WORK/secret")
+  node_up a --role lead >/dev/null || return 1
+  node_up b --role follow >/dev/null || return 1
+  wait_healthy
+}
+
+# The wire between the two servers. Both containers of node B leave the link.
+linkcut() { $CT network disconnect cd-link cd-b; $CT network disconnect cd-link cd-b-keeper; }
+linkheal() { $CT network connect --ip $IP_B cd-link cd-b; $CT network connect --ip $KIP_B cd-link cd-b-keeper; }
+
+# kill_node NODE: power loss. start_node NODE: the containers come back as the runtime's restart would bring them.
+kill_node() { $CT kill "cd-$1" "cd-$1-keeper" >/dev/null 2>&1; }
+start_node() { $CT start "cd-$1-keeper" "cd-$1" >/dev/null 2>&1; }
+
+# lead/follow as the nodes' own state files say
+role_of() { sed -n 's/.*"role": "\([a-z]*\)".*/\1/p' "$WORK/conf-$1/state.json"; }
+epoch_of() { sed -n 's/.*"epoch": \([0-9]*\).*/\1/p' "$WORK/conf-$1/state.json"; }
+
+# show SQL -> "A=[..] B=[..]"
+show() { printf 'A=[%s] B=[%s]' "$(q a -q "$1" 2>&1 | tr '\n\t' ' /' | sed 's/ $//' | cut -c1-200)" "$(q b -q "$1" 2>&1 | tr '\n\t' ' /' | sed 's/ $//' | cut -c1-200)"; }
+
+PASS=0; FAIL=0
+ok() { PASS=$((PASS+1)); echo "  ok    $*"; }
+bad() { FAIL=$((FAIL+1)); echo "  FAIL  $*"; }
+note() { echo "  ..    $*"; }
+check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }

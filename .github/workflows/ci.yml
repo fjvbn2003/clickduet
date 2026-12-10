@@ -1,0 +1,70 @@
+# NOT MEASURED: this workflow has never run. It was written without a GitHub
+# repository to run it in. What was measured is in docs/scenarios.md and
+# test/results/.
+#
+# actions/checkout is pinned to a commit. The pin is the one the sibling
+# project mariaduet uses (recorded there as the target of the tags v7 and
+# v7.0.1 on 2026-12-10); it was not looked up again for this file.
+# No other action is used.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The workflow only reads the repository. No secrets are used.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # STRICT=1: a runner without shellcheck fails instead of skipping it.
+      - name: Syntax and ShellCheck
+        run: make lint STRICT=1
+
+  scenarios:
+    name: scenarios (${{ matrix.runtime }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    env:
+      CLICKDUET_RUNTIME: ${{ matrix.runtime }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Versions
+        run: |
+          python3 --version
+          "$CLICKDUET_RUNTIME" --version
+          bin/clickduet --version
+          grep -m1 -c avx2 /proc/cpuinfo   # the amd64 image needs x86-64-v3
+      # The first `up` would pull the image inside a 180 s start timeout; pull it first.
+      - name: Image
+        run: |
+          "$CLICKDUET_RUNTIME" pull docker.io/clickhouse/clickhouse-server:26.8
+          bin/clickduet version
+      # Two nodes, four containers, on the runner. A full run took 22 to 23 minutes
+      # on the arm64 development host; the runner's time is not known.
+      - name: Failure scenarios
+        run: test/scenarios.sh
+      - name: Keeper probes
+        run: test/probes/keeper-learner.sh

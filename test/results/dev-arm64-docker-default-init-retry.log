@@ -1,0 +1,32 @@
+# clickduet scenarios
+# started:  2026-12-10T18:38:05Z
+# tool:     clickduet 0.1.0
+# runtime:  docker, client 29.7.2, server 29.7.2
+# host:     Darwin 25.5.0 arm64, macOS 26.5.2; bash 3.2.57(1)-release; python 3.9.6
+# engine:   Docker Desktop, kernel 7.0.12-linuxkit, aarch64, 10 CPUs, 8319504384 B
+# image:    docker.io/clickhouse/clickhouse-server:26.8
+#           id sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6, linux/arm64, 263468124 B
+#           digest clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
+# server:   ClickHouse 26.8.61.11
+# other containers running on this engine when the run started: 12
+== s13 insert deduplication
+  server defaults read from system.settings: ['deduplicate_insert = enable','deduplicate_insert_select = enable_when_possible','async_insert = 1']
+  ok    the same 1000-row block sent twice to one replica is stored once
+  ok    the same block sent to the other replica is stored once
+  INSERT ... SELECT (no ORDER BY) sent twice: 200 rows where 100 were selected (deduplicate_insert_select = enable_when_possible: only a stable SELECT is deduplicated)
+  INSERT ... SELECT ... ORDER BY ALL sent twice: 100 rows where 100 were selected
+  ok    inside the window a resent block is dropped; resent after 8 other blocks (window set to 5 here; default 10000 blocks or 3600 s) it is stored again
+  with every default (async_insert = 1): the same one-row INSERT ... VALUES sent twice is stored 1 time(s)
+  ok    with async_insert = 0 the same one-row INSERT sent twice is stored once
+  ok    verify says IDENTICAL
+  -- s13 took 34 s
+== s03 the follow is killed while the lead takes INSERTs
+  ok    the lead accepted all 80 INSERTs (the follow was killed after about 2 s)
+  ok    status on the lead says DEGRADED
+  Keeper here voter, Raft port 9234, log index 751, learner in sync;peer UNREACHABLE (no connection: Timeout exceeded while connecting to socket (cd-b:9000, connection timeout 1500 ms)) <--;
+  ok    the follow had caught up 67203 ms after its containers were started again
+  ok    all 80 acknowledged rows are on the follow
+  ok    verify says IDENTICAL
+  -- s03 took 99 s
+== 10 ok, 0 failed, 141 s wall time
+exit=0
