@@ -61,6 +61,17 @@ The first run on GitHub's x86_64 runners (Docker and Podman) found these.
 - ShellCheck warnings in the test scripts (the development host had no
   ShellCheck).
 
+The second run (on the fixes above) found two more, both in the tests.
+
+- Keeper probes, p6 on Podman: the emptied old voter never joined the
+  promoted Keeper (0 of 80 znodes after 71 s; 8 s on Docker). The probe's
+  containers took whatever address the runtime gave them, and p6 creates
+  the old voter again under the same name. Each probe Keeper now has a fixed
+  address, as two real servers do, and p6 prints what the runtime does with
+  an address that is not fixed.
+- ShellCheck: `REJOIN_WAIT` was set in `test/lib.sh` but used only in
+  `test/scenarios.sh`; it is now set there. An unused loop variable.
+
 ### Measured
 
 - ClickHouse 26.8.61.11 (`clickhouse/clickhouse-server:26.8`, linux/arm64) on

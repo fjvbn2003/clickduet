@@ -17,9 +17,6 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=${CLICKDUET_TEST_DIR:-$ROOT/.work}
 M="python3 $ROOT/bin/clickduet"
 UP_EXTRA=${CLICKDUET_UP_EXTRA:-}
-# `rejoin` waits 900 s by itself. On the rig the lead's Keeper is minutes old and offers the place
-# every few seconds, so a rejoin that has not finished after this long has failed.
-REJOIN_WAIT=${CLICKDUET_TEST_REJOIN_WAIT:-300}
 export CLICKDUET_RUNTIME=$CT CLICKDUET_IMAGE=$IMG
 
 # ct_rm SECONDS NAME...: remove containers, giving each SECONDS to stop first.
@@ -103,7 +100,7 @@ waitq() {
 
 # synced [SECONDS]: both replicas have nothing left in their replication queues, twice in a row
 queues() { printf '%s/%s' "$(q a -q 'select sum(queue_size) + sum(is_readonly) from system.replicas' 2>/dev/null)" "$(q b -q 'select sum(queue_size) + sum(is_readonly) from system.replicas' 2>/dev/null)"; }
-synced() { local i n=0; for i in $(seq $(( ${1:-60} * 4 ))); do if [ "$(queues)" = 0/0 ]; then n=$((n+1)); [ $n -ge 2 ] && return 0; else n=0; fi; sleep 0.25; done; return 1; }
+synced() { local n=0; for _ in $(seq $(( ${1:-60} * 4 ))); do if [ "$(queues)" = 0/0 ]; then n=$((n+1)); [ $n -ge 2 ] && return 0; else n=0; fi; sleep 0.25; done; return 1; }
 
 wait_healthy() { for _ in $(seq 90); do Ma status >/dev/null 2>&1 && Mb status >/dev/null 2>&1 && return 0; sleep 1; done; echo "not healthy:" >&2; Ma status >&2; Mb status >&2; return 1; }
 

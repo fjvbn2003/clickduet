@@ -22,8 +22,14 @@ cd "$(dirname "$0")/../.." || exit 1
 
 D="$WORK/probe"
 P1=${CLICKDUET_PROBE_PORT_1:-19281}; P2=${CLICKDUET_PROBE_PORT_2:-19282}
+# Each Keeper keeps one address for the whole probe, as two real servers do. Without a fixed
+# address the emptied old voter of p6 never joined on the Podman runner (0 of 80 znodes after 71 s;
+# on the Docker runner it had them all after 8 s). p6 is created again under the same name, and the
+# runtime chooses its address; p6 prints what the runtime does with an address that is not fixed.
+PROBE_SUBNET=10.97.1.0/24
+kip() { echo "10.97.1.1$1"; }
 
-clean() { ct_rm 3 cdp-k1 cdp-k2; $CT volume rm -f cdp-k1-data cdp-k2-data >/dev/null 2>&1; $CT network rm cdp-net >/dev/null 2>&1; rm -rf "$D"; }
+clean() { ct_rm 3 cdp-k1 cdp-k2 cdp-addr; $CT volume rm -f cdp-k1-data cdp-k2-data >/dev/null 2>&1; $CT network rm cdp-net >/dev/null 2>&1; rm -rf "$D"; }
 srv() { # srv ID ROLE PORT -> one <server> line; Keeper N lives on host cdp-kN
   if [ "$2" = learner ]; then echo "<server><id>$1</id><hostname>cdp-k$1</hostname><port>$3</port><can_become_leader>false</can_become_leader></server>"
   else echo "<server><id>$1</id><hostname>cdp-k$1</hostname><port>$3</port></server>"; fi
@@ -53,7 +59,7 @@ XML
 }
 port_of() { [ "$1" = 1 ] && echo "$P1" || echo "$P2"; }
 krun() { local id=$1; shift
-  $CT run -d --name "cdp-k$id" --hostname "cdp-k$id" --network cdp-net -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
+  $CT run -d --name "cdp-k$id" --hostname "cdp-k$id" --network cdp-net --ip "$(kip "$id")" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
     -v "cdp-k$id-data:/duet/keeper" -v "$D/conf-k$id:/etc/clickduet-keeper:ro" "$IMG" \
     keeper --config-file=/etc/clickduet-keeper/keeper.xml "$@" >/dev/null
 }
@@ -74,6 +80,15 @@ except Exception as e:
     sys.stdout.write("(no answer: %s)\n" % e)' "$(port_of "$1")" "$2"; }
 state() { flw "$1" mntr | awk '$1 == "zk_server_state" { print $2 }'; }
 members() { kc "$1" "get /keeper/config" | grep '^server' | tr '\n' ' ' | sed 's/ $//'; }
+addr() { $CT inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" 2>/dev/null | sed 's/ $//'; }
+# what the runtime does with the address of a container that is removed and created again (no fixed address)
+readdr() { local a b
+  $CT run -d --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
+  a=$(addr cdp-addr); ct_rm 0 cdp-addr
+  $CT run -d --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
+  b=$(addr cdp-addr); ct_rm 0 cdp-addr
+  echo "$a, then $b"
+}
 alive() { [ "$($CT inspect --format '{{.State.Status}}' "cdp-k$1" 2>/dev/null)" = running ]; }
 nkids() { kc "$1" "ls /probe" | tr ' ' '\n' | grep -c '^n[0-9]'; }
 put() { local id=$1 a=$2 b=$3 i; for i in $(seq "$a" "$b"); do kc "$id" "create /probe/n$i \"v$i\"" >/dev/null; done; }
@@ -88,7 +103,7 @@ writable() { local t0 v; t0=$(ms)
 line() { echo "  k$1: container $($CT inspect --format '{{.State.Status}}, exit {{.State.ExitCode}}' "cdp-k$1" 2>&1); ruok [$(flw "$1" ruok)]; zk_server_state [$(state "$1")]; members [$(members "$1" | cut -c1-150)]; $(flw "$1" lgif | grep -E '^(last_log_idx|last_committed_log_idx)' | tr '\n\t' ' =')"; }
 
 pair() { # a fresh voter (1) and learner (2) with 40 znodes written through the voter
-  clean; mkdir -p "$D"; $CT network create cdp-net >/dev/null
+  clean; mkdir -p "$D"; $CT network create --subnet "$PROBE_SUBNET" cdp-net >/dev/null
   local both; both="$(srv 1 voter 9234) $(srv 2 learner 9234)"
   kcfg 1 "$both"; kcfg 2 "$both"
   krun 1; krun 2
@@ -163,12 +178,18 @@ p5_p6() { # p5_p6 same|newport
   kc 1 'create /probe/n901 "stale"' >/dev/null; echo "  the old voter still serves its own stale copy: a write on it was $([ "$(kc 1 'get /probe/n901' | tail -1)" = stale ] && echo accepted || echo refused); it has $(nkids 1) znodes"
   [ "$how" = newport ] || return 0
   echo "-- p6 the old voter is emptied and started as learner 1 on port $port; nothing is done on the promoted Keeper"
+  echo "  without a fixed address a container removed and created again on this network got: $(readdr)"
   ct_rm 3 cdp-k1; $CT volume rm -f cdp-k1-data >/dev/null
   kcfg 1 "$(srv 2 voter $port) $(srv 1 learner $port)"
   t0=$(ms); krun 1
   i=0; until [ "$(nkids 1 2>/dev/null)" = 80 ]; do sleep 0.5; i=$((i+1)); [ $i -gt 120 ] && break; done
   t=$(( $(ms) - t0 ))
-  [ "$(nkids 1)" = 80 ] && ok "the emptied old voter had all 80 znodes $t ms after it was started" || bad "old voter has $(nkids 1) of 80 znodes after $t ms"
+  if [ "$(nkids 1)" = 80 ]; then ok "the emptied old voter had all 80 znodes $t ms after it was started"
+  else bad "old voter has $(nkids 1) of 80 znodes after $t ms"
+    $CT logs cdp-k2 2>&1 | grep -E 'server 1|peer \(1\)|peer 1|cdp-k1|not accepted' | tail -6 | cut -c1-260 | sed 's/^/    k2: /'
+    $CT logs cdp-k1 2>&1 | tail -6 | cut -c1-260 | sed 's/^/    k1: /'
+  fi
+  echo "  addresses: k1 $(addr cdp-k1), k2 $(addr cdp-k2)"
   line 1; line 2
   echo "  promoted Keeper mntr: $(flw 2 mntr | grep -E 'zk_followers|zk_synced' | tr '\n\t' ' =')"
 }

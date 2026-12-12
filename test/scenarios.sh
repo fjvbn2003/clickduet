@@ -8,6 +8,9 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib.sh
+# `rejoin` waits 900 s by itself. On the rig the lead's Keeper is minutes old and offers the place
+# every few seconds, so a rejoin that has not finished after this long has failed.
+REJOIN_WAIT=${CLICKDUET_TEST_REJOIN_WAIT:-300}
 
 header() {
   local dig
