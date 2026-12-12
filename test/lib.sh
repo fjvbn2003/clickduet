@@ -100,15 +100,24 @@ waitq() {
 
 # synced [SECONDS]: both replicas have nothing left in their replication queues, twice in a row
 queues() { printf '%s/%s' "$(q a -q 'select sum(queue_size) + sum(is_readonly) from system.replicas' 2>/dev/null)" "$(q b -q 'select sum(queue_size) + sum(is_readonly) from system.replicas' 2>/dev/null)"; }
-synced() { local i n=0; for i in $(seq $(( ${1:-60} * 4 ))); do if [ "$(queues)" = 0/0 ]; then n=$((n+1)); [ $n -ge 2 ] && return 0; else n=0; fi; sleep 0.25; done; return 1; }
+synced() { local n=0; for _ in $(seq $(( ${1:-60} * 4 ))); do if [ "$(queues)" = 0/0 ]; then n=$((n+1)); [ $n -ge 2 ] && return 0; else n=0; fi; sleep 0.25; done; return 1; }
 
-wait_healthy() { local i; for i in $(seq 90); do Ma status >/dev/null 2>&1 && Mb status >/dev/null 2>&1 && return 0; sleep 1; done; echo "not healthy:" >&2; Ma status >&2; Mb status >&2; return 1; }
+wait_healthy() { for _ in $(seq 90); do Ma status >/dev/null 2>&1 && Mb status >/dev/null 2>&1 && return 0; sleep 1; done; echo "not healthy:" >&2; Ma status >&2; Mb status >&2; return 1; }
+
+# net_create ARGS: a network that stands for one piece of wire.
+# Podman forwards between its networks unless they are created isolated; Docker never does. Without
+# the option a node that has left the link still reaches the other node through the gateway of its
+# own network, and the cut is no cut (seen on Podman 4.9.3: `status` on the cut-off follow showed
+# the peer's role and epoch).
+net_create() {
+  if [ "$CT" = docker ]; then $CT network create "$@" >/dev/null; else $CT network create --opt isolate=true "$@" >/dev/null; fi
+}
 
 rig_up() {
   rig_down; mkdir -p "$WORK"
-  $CT network create --subnet $LINK_SUBNET cd-link >/dev/null
-  $CT network create cd-lan-a >/dev/null
-  $CT network create cd-lan-b >/dev/null
+  net_create --subnet $LINK_SUBNET cd-link
+  net_create cd-lan-a
+  net_create cd-lan-b
   [ -s "$WORK/secret" ] || (umask 077; $M secret > "$WORK/secret")
   node_up a --role lead >/dev/null || return 1
   node_up b --role follow >/dev/null || return 1
@@ -122,6 +131,9 @@ linkheal() { $CT network connect --ip $IP_B cd-link cd-b; $CT network connect --
 # kill_node NODE: power loss. start_node NODE: the containers come back as the runtime's restart would bring them.
 kill_node() { $CT kill "cd-$1" "cd-$1-keeper" >/dev/null 2>&1; }
 start_node() { $CT start "cd-$1-keeper" "cd-$1" >/dev/null 2>&1; }
+
+# keeper_says NODE: what that node's Keeper logged about taking the other node in
+keeper_says() { $CT logs "cd-$1-keeper" 2>&1 | grep -E 'Update was not accepted|not accepted by Raft' | tail -"${2:-3}" | cut -c1-230 | sed 's/^/         /'; }
 
 # lead/follow as the nodes' own state files say
 role_of() { sed -n 's/.*"role": "\([a-z]*\)".*/\1/p' "$WORK/conf-$1/state.json"; }

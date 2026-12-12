@@ -1,0 +1,33 @@
+PROMOTED: this node is the lead, epoch 2, Raft port 9235 (Keeper recovered in 12.5 s, writes accepted again 16.8 s after the command started)
+The old lead still believes it leads. If it comes back, it accepts writes this node never sees until you
+run `clickduet rejoin` there; keep applications away from it until then.
+waiting 150 s before the old lead comes back
+--- promoted Keeper log about the absent learner, 150 s after the promote:
+2026.12.10 21:11:04.727053 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 2), backing off for 1000ms
+2026.12.10 21:11:05.727639 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 3), backing off for 1500ms
+2026.12.10 21:11:07.227760 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 4), backing off for 2000ms
+2026.12.10 21:11:09.227918 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 5), backing off for 2500ms
+2026.12.10 21:11:11.728136 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 6), backing off for 3000ms
+2026.12.10 21:11:14.728503 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 7), backing off for 3500ms
+2026.12.10 21:11:18.228743 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 9), backing off for 4500ms
+2026.12.10 21:11:22.728993 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 10), backing off for 5000ms
+2026.12.10 21:11:27.729292 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 11), backing off for 5500ms
+2026.12.10 21:11:33.229331 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 13), backing off for 6500ms
+2026.12.10 21:11:39.729485 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 14), backing off for 7000ms
+2026.12.10 21:11:46.730293 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 16), backing off for 8000ms
+2026.12.10 21:11:54.730481 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 17), backing off for 8500ms
+2026.12.10 21:12:03.230501 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 19), backing off for 9500ms
+2026.12.10 21:12:12.730703 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 20), backing off for 10000ms
+2026.12.10 21:12:22.731163 [ 44 ] {} <Error> void DB::KeeperDispatcher::clusterUpdateWithReconfigDisabledThread(): Code: 568. DB::Exception: Configuration change (Add server 1) was not accepted by Raft after 20 retries. (RAFT_ERROR),
+--- promoted Keeper log afterwards:
+2026.12.10 21:11:27.729292 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 11), backing off for 5500ms
+2026.12.10 21:11:33.229331 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 13), backing off for 6500ms
+2026.12.10 21:11:39.729485 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 14), backing off for 7000ms
+2026.12.10 21:11:46.730293 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 16), backing off for 8000ms
+2026.12.10 21:11:54.730481 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 17), backing off for 8500ms
+2026.12.10 21:12:03.230501 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 19), backing off for 9500ms
+2026.12.10 21:12:12.730703 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 20), backing off for 10000ms
+2026.12.10 21:12:22.731163 [ 44 ] {} <Error> void DB::KeeperDispatcher::clusterUpdateWithReconfigDisabledThread(): Code: 568. DB::Exception: Configuration change (Add server 1) was not accepted by Raft after 20 retries. (RAFT_ERROR),
+--- config as the promoted Keeper has it:
+server.2=cd-b-keeper:9235;participant;1
+exit=0

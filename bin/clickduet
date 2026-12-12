@@ -47,6 +47,7 @@ KDATA = "/duet/keeper"
 OWN_DB = "clickduet"              # holds the canary table; never compared
 CLUSTER = "duet"                  # both replicas
 PEER = "duet_peer"                # the other replica only
+ADD_TRIES = 100000                # Keeper's configuration_change_tries_count: in effect, never give up
 RAFT_BASE = 9234                  # Raft port is RAFT_BASE for odd epochs and RAFT_BASE + 1 for even ones
 SECRET_RE = re.compile(r"^[A-Za-z0-9_.-]{16,128}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9_.-]{1,253}$")
@@ -153,6 +154,8 @@ LOW_MEMORY = """
 # set of parts in ZooKeeper: 150.00 rows of 200.00 total rows in filesystem are suspicious"). The parts
 # are set aside either way, never deleted. `rejoin` removes this line again when it is done.
 REJOINING = "<replicated_max_ratio_of_wrong_parts>1</replicated_max_ratio_of_wrong_parts>"
+KEEPER_OFFERS = ("The lead's Keeper offers this node its place again and again, each pause 0.5 s longer than "
+                 "the one before: the longer it has run without this node, the longer the wait.")
 
 
 def server_xml(st, secret, rejoining=False):
@@ -242,13 +245,18 @@ def keeper_xml(st, alone=False):
       <operation_timeout_ms>10000</operation_timeout_ms>
       <session_timeout_ms>30000</session_timeout_ms>
       <raft_logs_level>information</raft_logs_level>
+      <!-- How often Keeper offers a server that is in this file but not in the cluster its place. The
+           default is 20: measured, a promoted Keeper then gave up on the old lead 78 s after its first try
+           ("Configuration change (Add server 1) was not accepted by Raft after 20 retries") and a
+           `rejoin` later than that never finished. The pause grows by 0.5 s with every try. -->
+      <configuration_change_tries_count>%d</configuration_change_tries_count>
     </coordination_settings>
     <raft_configuration>
       %s
     </raft_configuration>
   </keeper_server>
 </clickhouse>
-""" % (VERSION, st["epoch"], st["node"], KDATA, KDATA, "\n      ".join(servers))
+""" % (VERSION, st["epoch"], st["node"], KDATA, KDATA, ADD_TRIES, "\n      ".join(servers))
 
 
 def read_secret(st):
@@ -318,15 +326,23 @@ def macros_of(rows):
         return None
 
 
-def peer_facts(st):
-    """(facts, None) or (None, why). Asks the peer's server what it believes about itself."""
-    try:
-        f = macros_of(peer_sql(st, "SELECT macro, substitution FROM clusterAllReplicas('{peer}', system.macros)", 20))
-    except SqlError as e:
-        return None, e.short()
-    if not f:
-        return None, "the peer answered but was not started by clickduet"
-    return f, None
+def peer_facts(st, looks=1):
+    """(facts, None) or (None, why). Asks the peer's server what it believes about itself.
+    looks: how often to ask before "no answer" is believed, a second apart. The commands that act on
+    an absent peer (promote, the boot guard) ask three times: one look can fail while the peer is there."""
+    why = None
+    for i in range(looks):
+        if i:
+            time.sleep(1)
+        try:
+            f = macros_of(peer_sql(st, "SELECT macro, substitution FROM clusterAllReplicas('{peer}', system.macros)", 20))
+        except SqlError as e:
+            why = e.short()
+            continue
+        if not f:
+            return None, "the peer answered but was not started by clickduet"
+        return f, None
+    return None, why
 
 
 def qi(name):
@@ -661,7 +677,7 @@ def cmd_up(args):
     # The server first: it starts without Keeper (replicated tables are read-only until Keeper is there),
     # and it is how this node asks the peer which of the two is the lead now.
     start_server(st, args.start_timeout)
-    peer, why = peer_facts(st)
+    peer, why = peer_facts(st, looks=3)
     if peer and peer["node"] == st["node"]:
         die("both nodes have id %d; one must be started with --node-id 1 and the other with --node-id 2" % st["node"])
     if st["role"] == "lead":
@@ -1018,7 +1034,7 @@ def cmd_promote(args):
         return 0
     if not server_ready(st):
         die("ClickHouse in container %s is not answering; start it first (`clickduet up`)" % st["name"], 1)
-    peer, why = peer_facts(st)
+    peer, why = peer_facts(st, looks=3)
     serving = keeper_serving(st)
     if (peer or serving) and not args.force:
         say("The lead still answers (%s)." % ("its server says n%d %s epoch %d" % (peer["node"], peer["role"], peer["epoch"])
@@ -1112,9 +1128,14 @@ def cmd_rejoin(args):
             "  The node with the higher epoch was promoted last and is the one to keep; run `rejoin` on the other."
             % (peer["epoch"], st["epoch"]), 1)
     if st["role"] == "follow" and peer["epoch"] == st["epoch"] and not args.wipe:
-        say("this node already follows the peer at epoch %d; nothing to do" % st["epoch"])
-        say("(`rejoin --wipe` empties this node and fills it again from the peer.)")
-        return 0
+        if wait_for(lambda: (keeper_members(st) or {}).get(st["node"]) == "learner", 10, 0.5):
+            say("this node already follows the peer at epoch %d; nothing to do" % st["epoch"])
+            say("(`rejoin --wipe` empties this node and fills it again from the peer.)")
+            return 0
+        # an earlier `rejoin` stopped waiting before the lead's Keeper had taken this node in
+        say("this node's state says it follows the peer at epoch %d, but its Keeper is not a member of the"
+            % st["epoch"])
+        say("lead's Keeper: joining again")
     t0 = time.time()
     was = "%s, epoch %d" % (st["role"], st["epoch"])
     # The replica paths, while the server still runs: --wipe needs them to deregister this replica.
@@ -1136,11 +1157,23 @@ def cmd_rejoin(args):
         run([st["runtime"], "rm", "-f", st["name"]], timeout=60)
         moved = empty_store(st, "data")
     start(keeper_cmd(st), "the Keeper container")
-    if not wait_for(lambda: (keeper_members(st) or {}).get(st["node"]) == "learner", args.wait, 0.3):
-        say("Keeper on this node did not join the peer's Keeper as a learner within %d s." % args.wait)
-        say("Check that the peer is the lead (`clickduet status` there) and that Raft port %d is open both ways."
-            % raft_port(st["epoch"]))
-        return 1
+    # This Keeper cannot ask to be let in: the lead's Keeper offers it its place, and the longer the lead's
+    # Keeper has been running without this node, the further apart its offers are (KEEPER_OFFERS).
+    t_join, told = time.time(), False
+    while (keeper_members(st) or {}).get(st["node"]) != "learner":
+        waited = time.time() - t_join
+        if waited >= args.wait:
+            say("Keeper on this node was not taken in by the lead's Keeper within %d s." % args.wait)
+            say(KEEPER_OFFERS)
+            say("`clickduet rejoin` again keeps waiting (--wait SECONDS for longer). If it never happens, check that the")
+            say("peer is the lead (`clickduet status` there) and that Raft port %d is open both ways."
+                % raft_port(st["epoch"]))
+            return 1
+        if waited >= 30 and not told:
+            say("  waiting for the lead's Keeper to take this node in (up to %d s)." % args.wait)
+            say("  " + KEEPER_OFFERS)
+            told = True
+        time.sleep(0.3)
     t_keeper = time.time() - t0
     forced = False
     status, _ = container_state(st, st["name"])
@@ -1320,7 +1353,7 @@ def cmd_guard(args):
     st = load_state(args)
     if st["role"] != "lead" or not server_ready(st):
         return 0
-    peer, _ = peer_facts(st)
+    peer, _ = peer_facts(st, looks=3)
     if peer and peer["role"] == "lead" and peer["epoch"] > st["epoch"]:
         say("the peer leads at epoch %d, this node at %d: Keeper must not start here; run `clickduet rejoin`"
             % (peer["epoch"], st["epoch"]))
@@ -1620,7 +1653,7 @@ def main():
     node(p)
     p.add_argument("--wipe", action="store_true", help="empty this node's ClickHouse data and fill it again from the peer")
     p.add_argument("--no-seed", action="store_true")
-    p.add_argument("--wait", type=int, default=300, help="seconds to wait for Keeper and for the queues (default 300)")
+    p.add_argument("--wait", type=int, default=900, help="seconds to wait for Keeper and for the queues (default 900)")
     p.add_argument("--start-timeout", type=int, default=180)
     p.set_defaults(fn=cmd_rejoin)
 

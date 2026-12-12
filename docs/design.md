@@ -196,6 +196,31 @@ Step 6 is what makes `rejoin` a one-node operation. Keeper adds a server from
 its config file to the cluster when that server shows up (p6); until then the
 missing learner costs nothing.
 
+Keeper does not wait for that server forever by default. It offers the place,
+pauses, offers again, each pause 0.5 s longer than the one before, and after
+`configuration_change_tries_count` tries (default 20) it logs
+
+```
+Configuration change (Add server 1) was not accepted by Raft after 20 retries. (RAFT_ERROR)
+```
+
+and never tries again until it is restarted. With the default that was 78 s
+after the promoted Keeper's first try
+([`dev-arm64-docker-late-rejoin-default-tries.log`](../test/results/dev-arm64-docker-late-rejoin-default-tries.log)),
+and a `rejoin` later than that waited for nothing. The first runs on the Mac
+did not show it because every rejoin there came within a minute of its
+promote; the first run on a slower host did (s10 on the Podman runner).
+clickduet therefore sets `configuration_change_tries_count` to 100000 in every
+Keeper config, and s20 lets the old lead stay away for 150 s before it
+rejoins.
+
+The price is the growing pause. 150 s after the promote the pause between two
+offers was 15 s (try 30). A node that rejoins a day later can wait minutes for
+the next offer; how many was not measured. `rejoin` waits up to 900 s
+(`--wait`), says what it is waiting for after 30 s, and can be run again.
+Restarting the lead's Keeper container starts the offers from 0.5 s again, at
+the cost of a pause in writes.
+
 The first half of step 1 has a hole that cannot be closed with two nodes: a
 lead that is alive behind a cut link looks the same as a dead one. That is
 s10, and it is why `promote` is a command for a person and not a daemon.
@@ -236,7 +261,8 @@ disks), with the peer leading:
    node's Keeper history is the branch that lost.
 3. Become follow at the peer's epoch. Write the configs.
 4. Start Keeper as a learner on the new Raft port and wait until the peer's
-   Keeper lists it.
+   Keeper lists it. The peer's Keeper decides when: see
+   [promote](#promote) for how often it offers the place.
 5. Start the server. It compares its parts with what the promoted Keeper
    lists for this replica. Parts Keeper does not know are moved to
    `detached/` with the prefix `ignored_`; missing ones are fetched from the
@@ -348,7 +374,7 @@ The plan was written before any measurement. What changed, and why:
 | Servers list both Keepers in `<zookeeper>` | Each server lists only its own node's Keeper | The learner forwards writes, and port 9181 need not cross the link. |
 | Fixed Raft port | Raft port alternates with the epoch | p5: a returning old voter kills the promoted Keeper on the same port. |
 | New Keeper server id after a promote | Ids stay 1 and 2 | A new id did not protect the promoted Keeper. |
-| `rejoin` adds the learner with a `reconfig` on the lead | The promoted Keeper's config lists the learner in advance | p6: Keeper adds it when it appears. `rejoin` needs no step on the lead. |
+| `rejoin` adds the learner with a `reconfig` on the lead | The promoted Keeper's config lists the learner in advance, with `configuration_change_tries_count` raised | p6: Keeper adds it when it appears. `rejoin` needs no step on the lead. With the default count that held for 78 s only (s20). |
 | Epoch stored in a znode | Epoch in `state.json` and in server macros | It must be readable when Keeper is not serving. |
 | `default_replica_path` with `{uuid}` | `/clickhouse/tables/{shard}/{database}/{table}` | `{uuid}` fails for a `CREATE` without `ON CLUSTER`. |
 | A `switch` command | `down`, `promote`, `rejoin` | One code path for planned and unplanned changes; s14 measures it. |
@@ -379,6 +405,12 @@ expect, on 26.8.61.11. None has been reported upstream yet.
    took about 30 s to stop (s14), and a Keeper that a ClickHouse server is
    still connected to took about 10 s (seen during development; without
    clients 0.3 s, p3).
+8. **Keeper gives up on a server that is in its config file and not in the
+   cluster after 20 tries, 78 s here, and logs it once as an error.** Nothing
+   but a restart makes it try again, the pause between tries (0.5 s more each
+   time) is not configurable, and the documentation of
+   `configuration_change_tries_count` does not say what happens when the
+   count runs out.
 
 ## Not measured
 

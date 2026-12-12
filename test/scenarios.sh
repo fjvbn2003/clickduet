@@ -3,9 +3,14 @@
 # Usage: test/scenarios.sh [s01 s04 ...]   (default: all)
 # The numbering follows the design notes; s00 (Keeper probes) lives in test/probes/,
 # s02 (two voting Keepers) and s18 (Quadlet under systemd) are not measured.
+# s20 was added after the first run on a slower host: a rejoin that came later than
+# about 80 s after the promote never finished.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 . test/lib.sh
+# `rejoin` waits 900 s by itself. On the rig the lead's Keeper is minutes old and offers the place
+# every few seconds, so a rejoin that has not finished after this long has failed.
+REJOIN_WAIT=${CLICKDUET_TEST_REJOIN_WAIT:-300}
 
 header() {
   local dig
@@ -107,7 +112,7 @@ s13() { echo "== s13 insert deduplication"
 }
 
 s03() { echo "== s03 the follow is killed while the lead takes INSERTs"
-  local f="$WORK/acks" pid t0 n
+  local f="$WORK/acks" pid t0 n rc t
   fresh || return
   : > "$f"; writer a 3000000 80 "$f" & pid=$!
   sleep 2; kill_node b; wait $pid
@@ -116,13 +121,20 @@ s03() { echo "== s03 the follow is killed while the lead takes INSERTs"
   Ma status >/dev/null 2>&1; [ $? = 1 ] && ok "status on the lead says DEGRADED" || bad "status with the follow down"
   echo "  $(Ma status | grep -E '^(Keeper here|peer)' | tr -s ' ' | tr '\n' ';')"
   start_node b; t0=$(ms)
-  synced 120 && ok "the follow had caught up $(( $(ms) - t0 )) ms after its containers were started again" || bad "the follow did not catch up"
+  synced 120; rc=$?; t=$(( $(ms) - t0 ))
+  [ $rc = 0 ] && ok "the follow had caught up $t ms after its containers were started again" || bad "the follow did not catch up"
+  if [ "$t" -gt 20000 ]; then   # say where the time went
+    echo "  that is slow. The follow's server about its Keeper since the start:"
+    $CT logs --tail 400 cd-b 2>&1 | grep -iE 'keeper|zookeeper' | grep -iE 'error|cannot|timeout|refused|resolve|expired|initializ' | tail -5 | cut -c1-230 | sed 's/^/         /'
+    echo "  the lead's Keeper about its learner:"
+    $CT logs --tail 400 cd-a-keeper 2>&1 | grep -iE 'peer 2|server 2|reconnect|refused|unreachable|timed out|no route' | tail -5 | cut -c1-230 | sed 's/^/         /'
+  fi
   [ "$(have b "$f")" = "$n" ] && ok "all $n acknowledged rows are on the follow" || bad "rows on the follow: $(have b "$f") of $n"
   check "verify says IDENTICAL" Ma verify --wait 30
 }
 
 s04() { echo "== s04 the lead is killed: what the follow does"
-  local i n t0 out tf tro msg fails= ros= d1 d2
+  local i n t0 out tf tro msg fails="" ros=""
   fresh || return
   q a -q "insert into app.w select number + 1, 'pre' from numbers(100)"; synced 30
   for i in 1 2 3 4 5; do
@@ -154,7 +166,7 @@ s04() { echo "== s04 the lead is killed: what the follow does"
 }
 
 s05() { echo "== s05 the link is cut"
-  local i n t0 t0s tro tw ts ros= tws= f="$WORK/acks" out
+  local i n t0 t0s tro tw ts ros="" tws="" f="$WORK/acks" out
   fresh || return
   for i in 1 2 3; do
     wait_healthy || { bad "pair not healthy before run $i"; return; }
@@ -184,7 +196,7 @@ s05() { echo "== s05 the link is cut"
 
 PROMOTE_MS=; KEEPER_S=; REJOIN_MS=
 failover() { # s06 to s09 in one pass
-  local rep=$1 f="$WORK/acks" pids= p n m out rc t0 tp tk stuck det c dup t stale=0
+  local rep=$1 f="$WORK/acks" pids="" p n m out rc t0 tp tk stuck det c dup t stale=0
   fresh || return
   block a app.t 1 1000 x; synced 30
   rm -f "$f" "$f".?; for p in 1 2 3 4; do : > "$f.$p"; writer a $((6000000 + rep * 100000 + p * 10000)) 5000 "$f.$p" & pids="$pids $!"; done
@@ -205,8 +217,8 @@ failover() { # s06 to s09 in one pass
   if t=$(accepts a $((6950000 + rep)) 60); then stale=1; echo "  run $rep s08: the old lead came back by itself and accepted an INSERT $t ms later (nothing fences it)"; else echo "  run $rep s08: the old lead came back and accepted no INSERT within 60 s"; fi
   sleep 5
   running cd-a-keeper && running cd-b-keeper && ok "run $rep s08: both Keepers still run with the old lead back (Raft ports $(epoch_of a | awk '{print 9234 + ($1 - 1) % 2}') and $(epoch_of b | awk '{print 9234 + ($1 - 1) % 2}'))" || bad "run $rep s08: a Keeper stopped"
-  t0=$(ms); out=$(Ma rejoin 2>&1); rc=$?; t=$(( $(ms) - t0 )); REJOIN_MS="$REJOIN_MS $t"
-  [ $rc = 0 ] && ok "run $rep s08: rejoin on the old lead: exit 0 after $t ms" || bad "run $rep s08: rejoin exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"
+  t0=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?; t=$(( $(ms) - t0 )); REJOIN_MS="$REJOIN_MS $t"
+  [ $rc = 0 ] && ok "run $rep s08: rejoin on the old lead: exit 0 after $t ms" || { bad "run $rep s08: rejoin exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; }
   echo "$out" | grep -E 'Keeper joined|force_restore' | sed 's/^ */         /'
   det=$(q a -q "select count() from system.detached_parts where database = 'app'")
   m=$(( n - $(have b "$f") ))
@@ -253,7 +265,7 @@ splitbrain() { # splitbrain merge|nomerge
   Ma verify >/dev/null 2>&1; rc=$?; [ $rc != 0 ] && ok "verify does not call the two sides identical (exit $rc)" || bad "verify during split brain said identical"
   echo "  $(Ma verify 2>&1 | tail -2 | tr '\n' ' ' | cut -c1-200)"
   Mb rejoin >/dev/null 2>&1; [ $? = 1 ] && ok "rejoin on the node with the higher epoch refuses" || bad "rejoin on the promoted node did not refuse"
-  out=$(Ma rejoin 2>&1); rc=$?; [ $rc = 0 ] && ok "rejoin on the old lead: exit 0" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; return; }
+  out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?; [ $rc = 0 ] && ok "rejoin on the old lead: exit 0" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; return; }
   det=$(q a -q "select count() from system.detached_parts where database = 'app'")
   echo "  after the rejoin: rows by origin $(show "select src, count() from app.w group by src order by src"); the old lead set $det part(s) aside"
   [ "$(q a -q "select count() from app.w where src = 'a'")" = 0 ] && ok "the 50 rows written on the old lead during the split are in no table now (they are in detached parts)" || bad "old lead rows still in the table"
@@ -291,7 +303,7 @@ s12() { echo "== s12 the follow loses its disks and comes back empty"
   fresh || return
   q a -q "insert into app.t select number, toString(number) from numbers(2000000)"; synced 60
   Mb down >/dev/null; $CT volume rm -f cd-b-data cd-b-keeper-data >/dev/null 2>&1
-  t0=$(ms); out=$(Mb rejoin --wipe 2>&1); rc=$?
+  t0=$(ms); out=$(Mb rejoin --wipe --wait "$REJOIN_WAIT" 2>&1); rc=$?
   [ $rc = 0 ] && ok "rejoin --wipe on the empty follow: exit 0 after $(( $(ms) - t0 )) ms" || bad "rejoin --wipe exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-400)"
   echo "$out" | grep -E 'Keeper joined' | sed 's/^ */         /'
   [ "$(q b -q 'select count() from app.t')" = 2000000 ] && ok "the follow has all 2000000 rows again ($(q b -q "select formatReadableSize(sum(bytes_on_disk)) from system.parts where database = 'app' and active"))" || bad "rows on the follow: $(q b -q 'select count() from app.t' 2>&1 | tail -1)"
@@ -308,8 +320,8 @@ s14() { echo "== s14 planned change of roles: down on the lead, promote on the f
   out=$(Mb promote --accept-data-loss 2>&1); rc=$?
   [ $rc = 0 ] && ok "down on the lead took $(( t1 - t0 )) ms, promote on the follow $(( $(ms) - t1 )) ms: no node accepted writes for $(( $(ms) - t0 )) ms" || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
   [ "$(q b -q 'select count() from app.t')" = 100000 ] && ok "the new lead has all 100000 rows" || bad "rows on the new lead"
-  t0=$(ms); out=$(Ma rejoin 2>&1); rc=$?
-  [ $rc = 0 ] && ok "rejoin on the old lead: exit 0 after $(( $(ms) - t0 )) ms" || bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"
+  t0=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  [ $rc = 0 ] && ok "rejoin on the old lead: exit 0 after $(( $(ms) - t0 )) ms" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; }
   [ "$(q a -q "select count() from system.detached_parts where database = 'app'")" = 0 ] && ok "nothing was set aside on the old lead (it had been stopped cleanly)" || note "detached parts on the old lead: $(q a -q "select count() from system.detached_parts where database = 'app'")"
   [ "$(role_of a)/$(role_of b)/$(epoch_of a)/$(epoch_of b)" = follow/lead/2/2 ] && ok "roles are swapped, both at epoch 2" || bad "state: $(role_of a)/$(role_of b)/$(epoch_of a)/$(epoch_of b)"
   check "status says HEALTHY on the new lead" Mb status
@@ -328,7 +340,7 @@ s15() { echo "== s15 a superseded lead is started again; strict boot"
   waitq a "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null && ok "the old lead's tables are read-only afterwards" || bad "old lead still writable after up"
   Ma guard >/dev/null 2>&1; [ $? = 1 ] && ok "guard exits 1 on the superseded lead" || bad "guard"
   Mb guard >/dev/null 2>&1; [ $? = 0 ] && ok "guard exits 0 on the promoted node" || bad "guard on the promoted node"
-  Ma rejoin >/dev/null 2>&1 && ok "rejoin on the old lead" || bad "rejoin"
+  Ma rejoin --wait "$REJOIN_WAIT" >/dev/null 2>&1 && ok "rejoin on the old lead" || { bad "rejoin"; keeper_says b; }
   Ma salvage --apply >/dev/null 2>&1; synced 60
   [ "$(show 'select count() from app.w where id = 7000001')" = "A=[1] B=[1]" ] && ok "the row the stale lead had taken is on both nodes after salvage --apply" || note "stale row: $(show 'select count() from app.w where id = 7000001')"
   check "verify says IDENTICAL" Ma verify --wait 60
@@ -339,6 +351,25 @@ s15() { echo "== s15 a superseded lead is started again; strict boot"
   Mb up --strict-boot --alone >/dev/null 2>&1 && t=$(accepts b 7000002 60) && ok "up --strict-boot --alone starts Keeper; the lead accepted an INSERT $t ms after the command returned" || bad "strict boot --alone"
 }
 
+s20() { echo "== s20 the old lead returns long after the promote"
+  local late=${CLICKDUET_TEST_LATE:-150} t0 t1 out rc
+  fresh || return
+  q a -q "insert into app.w select number + 1, 'pre' from numbers(50)"; synced 30
+  kill_node a
+  waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
+  out=$(Mb promote --accept-data-loss 2>&1) || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
+  t0=$(ms)
+  q b -q "insert into app.w select number + 2001, 'b' from numbers(50)"
+  echo "  the old lead stays away for $late s. With Keeper's default of 20 tries the promoted Keeper stops offering it its place after about 80 s."
+  sleep "$late"
+  echo "  the promoted Keeper's last line about it, $(( ($(ms) - t0) / 1000 )) s after the promote:"; keeper_says b 1
+  start_node a; waitq a "select 1" 1 120 >/dev/null
+  t1=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  [ $rc = 0 ] && ok "rejoin on the old lead $(( (t1 - t0) / 1000 )) s after the promote: exit 0 after $(( $(ms) - t1 )) ms" || { bad "rejoin $(( (t1 - t0) / 1000 )) s after the promote: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-400)"; keeper_says b; return; }
+  echo "$out" | grep -E 'Keeper joined' | sed 's/^ */         /'
+  [ "$(q a -q "select count() from app.w")" = 100 ] && ok "the old lead has the 50 rows that were written while it was away" || bad "rows on the old lead: $(q a -q "select count() from app.w") of 100"
+  check "verify says IDENTICAL" Ma verify --wait 60
+}
 s16() { echo "== s16 ON CLUSTER DDL while one node is down"
   local t0 out rc t
   fresh || return
@@ -392,8 +423,11 @@ s19() { echo "== s19 bundle and load (offline hosts); Quadlet unit text"
 
 T0=$(ms)
 header
-ALL="s01 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s16 s17 s19"
-for s in ${*:-$ALL}; do
+ALL="s01 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s20 s16 s17 s19"
+# ALL is a list of function names: splitting it into words is the point.
+# shellcheck disable=SC2086
+[ $# -gt 0 ] || set -- $ALL
+for s in "$@"; do
   t=$(ms); "$s"; echo "  -- $s took $(( ($(ms) - t) / 1000 )) s"
 done
 rig_down
