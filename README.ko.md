@@ -4,6 +4,8 @@
 
 [English](README.md) · [빠른 시작](#빠른-시작) · [모니터링과 복구](docs/operations.ko.md) · [통신 단절 실험](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md) · [두 VM 시험 결과](test/results/operations.md)
 
+[데모 열기](https://fjvbn2003.github.io/duet-lab/) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어)
+
 **다른 서버에 ClickHouse 테이블 복제본을 유지합니다.** 각 서버에
 ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 투표하고
 나머지 하나는 변경을 따라갑니다. 복제 파티션을 비교하고, 승격 시 유실 위험을

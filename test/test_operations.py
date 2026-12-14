@@ -149,6 +149,8 @@ class Recovery(unittest.TestCase):
             pre = next(line for line in p.stdout.splitlines() if line.startswith("ExecStartPre="))
             self.assertIn("--strict-boot", pre)
             self.assertIn("--wait-server", pre)
+            self.assertEqual(p.stdout.count("PodmanArgs=--entrypoint=/usr/bin/clickhouse"), 2)
+            self.assertNotIn("Entrypoint=", p.stdout)
             self.assertNotIn("example-secret", p.stdout + p.stderr)
             self.assertIn("PodmanArgs=--add-host=n1.clickduet.invalid:127.0.0.1", p.stdout)
 

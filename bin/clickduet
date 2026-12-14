@@ -1762,6 +1762,7 @@ def cmd_quadlet(args):
              "--conf", c, "--wait-server", str(args.start_timeout)]
     if args.strict_boot:
         guard.append("--strict-boot")
+    # Podman 4.9 accepts --entrypoint via PodmanArgs but rejects the Entrypoint key.
     server = ["# written by clickduet %s" % VERSION, "[Unit]", "Description=clickduet node %d, ClickHouse server" % st["node"],
               "Wants=network-online.target", "After=network-online.target", "", "[Container]",
               "ContainerName=%s" % name, "Image=%s" % st["image"]]
@@ -1771,7 +1772,7 @@ def cmd_quadlet(args):
                "Volume=%s" % mount(c + "/server/config.d", "/etc/clickhouse-server/config.d", True),
                "Volume=%s" % mount(c + "/server/users.d", "/etc/clickhouse-server/users.d", True),
                "Volume=%s" % mount(c + "/client", CLIENT_CONF, True),
-               "Entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(server_cmd(st), st["image"])), "",
+               "PodmanArgs=--entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(server_cmd(st), st["image"])), "",
                "[Service]", "Restart=always", "TimeoutStartSec=300", "TimeoutStopSec=90", "", "[Install]",
                "WantedBy=default.target", ""]
     port = raft_port(st["epoch"])
@@ -1784,7 +1785,7 @@ def cmd_quadlet(args):
         keeper.append("PublishPort=%s%d:%d" % (st["raft_bind"] + ":" if st["raft_bind"] else "", port, port))
     keeper += quadlet_args(st, "keeper")
     keeper += ["Volume=%s" % mount(st["keeper_data"], KDATA), "Volume=%s" % mount(c + "/keeper", KEEPER_CONF, True),
-               "Entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(keeper_cmd(st), st["image"])), "", "[Service]",
+               "PodmanArgs=--entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(keeper_cmd(st), st["image"])), "", "[Service]",
                "# do not start a Keeper that leads an old epoch when the peer has been promoted since",
                "ExecStartPre=" + " ".join(shlex.quote(arg) for arg in guard),
                "Restart=always", "TimeoutStartSec=300", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target", ""]

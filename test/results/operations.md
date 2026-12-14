@@ -55,3 +55,26 @@ recovery, `CREATE TABLE ... ON CLUSTER` succeeded and B returned row 42
 inserted on A. An earlier two-guest exercise also checked distributed
 DDL, service restarts and strict boot. These guards cannot fence a host
 that has already started.
+
+## Rolling reboot
+
+[Machine-readable observations and source hashes](rolling-reboot.json)
+
+On 2026-12-14 UTC we used two Rocky Linux 9.8 KubeVirt guests
+on separate workers, rootless Podman 5.8.2, SELinux enforcing and lingering
+user sessions. After moving the services to systemd with the generated units,
+we rebooted B and then A. We required a changed kernel boot ID for each
+restart and checked systemd, the read-only probe, both copies and `verify`.
+The writer was idle during each reboot.
+
+| Operation | Both read before the next write | Both read after |
+| --- | --- | --- |
+| Move to Quadlet | `v1` | `v2` |
+| Reboot B | `v2` | `v3` |
+| Reboot A | `v3` | `v4` |
+
+Strict boot was enabled for Keeper. An additional Ubuntu 24.04 Quadlet run with Podman 4.9.3 checked distributed DDL, replica reads and explicit refusal to start an isolated voter.
+
+These are orderly guest restarts with intact disks. They do not establish
+availability under load, safety after a simultaneous outage or recovery
+from lost storage. No role change is authorized by a restart.

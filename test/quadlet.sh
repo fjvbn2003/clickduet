@@ -11,7 +11,10 @@ fail() { echo "quadlet test: $*" >&2; exit 1; }
 [ "$(podman info -f '{{.Host.Security.Rootless}}')" = true ] || fail "requires rootless Podman"
 systemctl --user is-active --quiet default.target || fail "requires a running user systemd manager"
 [ -n "${XDG_RUNTIME_DIR:-}" ] || fail "XDG_RUNTIME_DIR is missing"
-units="$XDG_RUNTIME_DIR/containers/systemd"
+# The Podman 4.9 user generator does not search the runtime directory.
+# Follow the same per-user location as the CLI, also supported by Podman 5.
+units="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
+[[ "$units" = /* ]] || fail "use an absolute user config directory"
 nodes=(cd-a cd-a-keeper cd-b cd-b-keeper)
 # Guard the shared rig's reserved names, including the helpers its rig_down removes.
 for item in cd-a cd-a-keeper cd-b cd-b-keeper; do

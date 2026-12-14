@@ -1,0 +1,98 @@
+{
+  "engine": "clickhouse",
+  "tool": "clickduet",
+  "started": "2026-12-14T17:11:59+00:00",
+  "guests": 2,
+  "os": "Rocky Linux 9.8",
+  "runtime": "rootless Podman 5.8.2",
+  "effective_policy": "operator-managed",
+  "quadlet": true,
+  "observations": [
+    {
+      "event": "migration",
+      "read_before_write": [
+        "v1",
+        "v1"
+      ],
+      "read_after_write": [
+        "v2",
+        "v2"
+      ],
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      },
+      "verified": true
+    },
+    {
+      "event": "reboot_b",
+      "read_before_write": [
+        "v2",
+        "v2"
+      ],
+      "read_after_write": [
+        "v3",
+        "v3"
+      ],
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      },
+      "verified": true,
+      "boot_id_changed": true
+    },
+    {
+      "event": "reboot_a",
+      "read_before_write": [
+        "v3",
+        "v3"
+      ],
+      "read_after_write": [
+        "v4",
+        "v4"
+      ],
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      },
+      "verified": true,
+      "boot_id_changed": true
+    }
+  ],
+  "source_sha256": "01d67ddf1f2e0c0b86834a84a5116135948c3e2517fdc2373b53bdc639b4f4c0",
+  "strict_boot": true,
+  "finished": "2026-12-14T17:14:35+00:00"
+}
