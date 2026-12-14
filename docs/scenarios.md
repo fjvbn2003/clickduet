@@ -28,37 +28,37 @@ it, about 80 ms each (s01 prints that cost).
 | Image | `docker.io/clickhouse/clickhouse-server:26.8`, linux/arm64, 263468124 B, id and digest `sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6` |
 | Topology | Both nodes on this one machine. Each node is two containers on its own network; a third network (`cd-link`) is the wire between the "servers". Cutting the link disconnects both containers of node B from it. |
 | Node options | `--low-memory`, named volumes, `--raft-bind none` (the Raft port is reached over the link network, not a published port) |
-| Other load | Containers of unrelated work ran on the same engine during the runs; each log's header gives the count. Timings are therefore not best-case values. |
+| Other load | Containers of unrelated work ran on the same engine during the runs; each log's header gives the count (3 in every run). Two of them belonged to another two-node test rig, idle (2 to 3% CPU each), and were seen in every sample taken every 30 s. Timings are therefore not best-case values. |
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| Scenarios started | 2026-12-10T19:32:56Z | 2026-12-10T19:59:37Z |
-| Scenario checks | 133 ok, 0 failed | 132 ok, 0 failed |
-| Scenarios wall time | 1387 s | 1339 s |
-| Probes | 10 ok, 0 failed, 206 s | 10 ok, 0 failed, 205 s |
+| Scenarios started | 2026-12-14T06:25:44Z | 2026-12-14T06:52:39Z |
+| Scenario checks | 136 ok, 0 failed | 135 ok, 0 failed |
+| Scenarios wall time | 1615 s | 1676 s |
+| Probes | 10 ok, 0 failed, 204 s | 10 ok, 0 failed, 195 s |
 
 Run 1 was started with `CLICKDUET_TEST_OFFLINE=1`, which adds one check to
 s19 (the image is removed from the local store before it is loaded back from
-the bundle). Run 2 prints one more timing in s05 (how long `status` takes on
-a follow without a leader); the scripts are otherwise the same.
+the bundle); the scripts are otherwise the same.
 
 Memory after s01, with `--low-memory` and almost no data: servers
-311.9 MiB and 297.4 MiB, Keepers 198.9 MiB and 142.6 MiB (run 1;
-run 2: 330.2, 326.9, 206.4 and 188.6 MiB).
+384 MiB and 388.3 MiB, Keepers 206.5 MiB and 209.4 MiB (run 1;
+run 2: 385.4, 373, 216.5 and 207 MiB).
 
 ## Probes (s00): two Keepers, no ClickHouse server
 
 | | Run 1 | Run 2 |
 |---|---|---|
 | p1 `mntr` `zk_server_state` of the voter and of the learner | `standalone`, `standalone` | `standalone`, `standalone` |
-| p2 the client program on a learner without a leader gives up after | 15148 ms | 15133 ms |
+| p2 the client program on a learner without a leader gives up after | 15138 ms | 15166 ms |
 | p3 learner restarted as the only configured server, no flag | not writable within 25 s | the same |
-| p4 with `--force-recovery`: writable after (3 runs; median) | 2443, 2214, 1629 ms; 2214 ms | 1997, 2457, 2500 ms; 2457 ms |
-| p4 restarted without the flag: still the only voter, writable after | 2119 ms | 1665 ms |
+| p4 with `--force-recovery`: writable after (3 runs; median) | 2368, 2333, 1776 ms; 2333 ms | 1610, 1619, 1798 ms; 1619 ms |
+| p4 restarted without the flag: still the only voter, writable after | 1943 ms | 2191 ms |
 | p5 same Raft port: promoted Keeper when the old voter returns | exits, code 133 | exits, code 133 |
 | p5 other Raft port | still running, all 80 znodes | still running, all 80 znodes |
-| p6 20 writes while the pre-listed learner is absent | 1436 ms (20 client starts) | 1530 ms |
-| p6 emptied old voter has every znode after | 8257 ms | 8322 ms |
+| p6 20 writes while the pre-listed learner is absent | 1393 ms (20 client starts) | 1347 ms |
+| p6 emptied old voter has every znode after | 8029 ms | 2027 ms |
+| p6 a container removed and created again on the probe network without a fixed address got | the same address both times | the same |
 
 p2 also shows what the learner still answers alone: `ruok` says `imok`, and a
 client connection is accepted and never gets its handshake
@@ -79,10 +79,10 @@ follow, a table created on one node only and then on the other.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| One query through a new client (the cost included in outside timings) | median 80 ms | median 92 ms |
-| A row inserted on one node is visible on the other at the first look | 82 to 88 ms after the INSERT returned | 85 to 95 ms |
-| `status` canary (one INSERT with `insert_quorum = 2`, server time), from the lead | 47, 60, 57, 144, 56 ms; median 57 ms | 50, 61, 57, 60, 73 ms; median 60 ms |
-| the same from the follow | 56, 47, 48, 62, 64 ms; median 56 ms | 45, 48, 60, 62, 65 ms; median 60 ms |
+| One query through a new client (the cost included in outside timings) | median 79 ms | median 78 ms |
+| A row inserted on one node is visible on the other at the first look | 81 to 88 ms after the INSERT returned | 77 to 85 ms |
+| `status` canary (one INSERT with `insert_quorum = 2`, server time), from the lead | 52, 39, 46, 53, 47 ms; median 47 ms | 66, 49, 55, 50, 56 ms; median 55 ms |
+| the same from the follow | 54, 66, 52, 54, 50 ms; median 54 ms | 49, 41, 58, 46, 50 ms; median 49 ms |
 
 Every replication delay in this scenario is at or below the cost of starting
 the client that looks for the row, so the true delay is not resolved here;
@@ -117,7 +117,7 @@ after about 2 s.
 | | Run 1 | Run 2 |
 |---|---|---|
 | INSERTs the lead accepted | 80 of 80 | 80 of 80 |
-| Follow caught up after its containers were started | 6444 ms | 10787 ms |
+| Follow caught up after its containers were started | 5492 ms | 3634 ms |
 
 With the server's default `initialization_retry_period` (60 s) the same step
 took 67203 ms
@@ -132,10 +132,10 @@ promote.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| An INSERT on the follow (`insert_keeper_max_retries = 0`) returns an error after | 5128, 5182, 5214, 5115, 5170 ms; median 5170 ms | 5155, 5121, 5125, 4814, 5154 ms; median 5125 ms |
-| All replicated tables read-only after | median 5306 ms | median 5225 ms |
-| The same INSERT with default Keeper retries (20), `async_insert = 0` | returns after 142834 ms | returns after 142825 ms |
-| The same INSERT with every default (`async_insert = 1`) | returns after 120153 ms | returns after 120102 ms |
+| An INSERT on the follow (`insert_keeper_max_retries = 0`) returns an error after | 5181, 5150, 5147, 5173, 5151 ms; median 5151 ms | 5131, 5140, 5139, 5151, 5143 ms; median 5140 ms |
+| All replicated tables read-only after | median 5251 ms | median 5237 ms |
+| The same INSERT with default Keeper retries (20), `async_insert = 0` | returns after 142811 ms | returns after 142817 ms |
+| The same INSERT with every default (`async_insert = 1`) | returns after 120099 ms | returns after 120116 ms |
 
 The first error is
 
@@ -166,13 +166,13 @@ reset. Three times, 15 s or more each.
 | | Run 1 | Run 2 |
 |---|---|---|
 | INSERTs the lead accepted while cut off | 20 of 20, three times | 20 of 20, three times |
-| Follow read-only after the cut | 17596, 30102, 29883 ms; median 29883 ms | 17179, 29971, 29911 ms; median 29911 ms |
-| Follow writable again after the link came back | 529, 318, 385 ms; median 385 ms | 674, 467, 243 ms; median 467 ms |
-| Follow caught up (20 rows) after the link came back | 2879, 1991, 2268 ms | 2169, 1925, 2543 ms |
-| `status` on the follow during the cut takes | not printed in run 1 | 7089 ms |
+| Follow read-only after the cut | 17922, 30019, 29932 ms; median 29932 ms | 17855, 29944, 30051 ms; median 29944 ms |
+| Follow writable again after the link came back | 836, 221, 370 ms; median 370 ms | 1132, 367, 2029 ms; median 1132 ms |
+| Follow caught up (20 rows) after the link came back | 2352, 818, 1855 ms | 3066, 2278, 3944 ms |
+| `status` on the follow during the cut takes | 7073 ms | 13110 ms |
 
 A silent cut takes the follow much longer to notice than a killed peer
-(s04): 17 to 30 s here. The upper value matches the 30 s Keeper session
+(s04): 18 to 30 s here. The upper value matches the 30 s Keeper session
 timeout clickduet configures. What an INSERT on the follow does during those
 seconds was not measured. `verify` exits 2 while the peer is unreachable.
 
@@ -186,23 +186,23 @@ again (as the runtime's restart policy would), a row is written to it,
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| Acknowledged INSERTs before the kill | 180, 161, 159 | 172, 151, 155 |
-| Of them missing on the promoted node right after the promote | 0, 1, 4 | 0, 2, 4 |
-| Parts recorded in Keeper that the promoted node could not fetch | 0, 1, 4 | 1, 3, 4 |
-| `promote`, command start to exit 0 | 20367, 20357, 20435 ms; median 20367 ms | 21283, 20551, 20460 ms; median 20551 ms |
-| of which stopping, force-recovering and restarting Keeper | 13.0, 12.6, 12.3 s | 12.0, 12.0, 12.2 s |
+| Acknowledged INSERTs before the kill | 184, 178, 180 | 180, 180, 179 |
+| Of them missing on the promoted node right after the promote | 0, 0, 0 | 0, 0, 3 |
+| Parts recorded in Keeper that the promoted node could not fetch | 0, 0, 0 | 0, 2, 3 |
+| `promote`, command start to exit 0 | 25686, 24890, 25302 ms; median 25302 ms | 25491, 25712, 25652 ms; median 25652 ms |
+| of which stopping, force-recovering and restarting Keeper | 12.8, 12.2, 12.3 s | 12.5, 12.5, 13.0 s |
 | A block the old lead had stored, resent to the promoted node | deduplicated, three times | deduplicated, three times |
-| Old lead restarted by the runtime accepts an INSERT after | 5613, 5615, 5757 ms | 5802, 5970, 5785 ms |
+| Old lead restarted by the runtime accepts an INSERT after | 5720, 5469, 5721 ms | 5709, 5672, 5694 ms |
 | Both Keepers still running with the old lead back | yes (Raft ports 9234 and 9235) | yes |
-| `rejoin`, command start to exit 0 | 16560, 29809, 29351 ms; median 29351 ms | 28875, 29376, 29706 ms; median 29376 ms |
+| `rejoin`, command start to exit 0 | 16424, 17183, 15612 ms; median 16424 ms | 16280, 29414, 29767 ms; median 29414 ms |
 | Acknowledged rows missing on the promoted node after the rejoin | 0, 0, 0 | 0, 0, 0 |
-| Parts the old lead set aside | 2, 1, 2 | 1, 2, 2 |
-| Rows `salvage` found in them that the tables lacked | 1, 1, 1 (the row written to the stale lead) | 1, 1, 1 |
+| Parts the old lead set aside | 2, 2, 1 | 2, 3, 3 |
+| Rows `salvage` found in them that the tables lacked | 1, 1, 1 (the row written to the stale lead) | 1, 3, 2 |
 | In the end: acknowledged rows missing, duplicate ids | 0 and 0, three times | 0 and 0, three times |
 
 What these runs say and do not say:
 
-- **Loss at promote**: up to 4 of about 160 acknowledged single-row INSERTs
+- **Loss at promote**: up to 3 of about 180 acknowledged single-row INSERTs
   were not on the promoted node. Each time the replication queue held at
   least as many parts waiting to be fetched: the log entries had reached the
   learner and the parts had not, so the promoted node knew what it was
@@ -215,6 +215,14 @@ What these runs say and do not say:
   connected to it; a Keeper without clients stopped in 0.3 s (p3).
 - **The old lead takes writes again** within 6 s of its containers starting.
   Nothing in ClickHouse or in clickduet stops it.
+- **`salvage` found more than the stale-lead row** in two of the six runs
+  (run 2, rounds 2 and 3: 3 and 2 rows). Every acknowledged row was on the
+  promoted node before `salvage` ran and there were no duplicate ids after
+  it, so the extra rows were INSERTs the old lead had stored without their
+  client getting an answer before the kill.
+- **`promote` takes about 25 s** here. About 5 s of that is new since the
+  first CI run: `promote` now asks the peer three times, a second apart,
+  before it treats it as absent (CHANGELOG, "Fixed after the first CI run").
 - **`rejoin` time varies** with how long the promoted Keeper has been
   retrying its absent learner; most of it is waiting for Keeper to join.
 
@@ -247,8 +255,8 @@ into one part; the follow is started.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| Follow has all 1000000 rows after | 5721 ms | 5586 ms |
-| Queues empty after | 7615 ms | 7063 ms |
+| Follow has all 1000000 rows after | 5554 ms | 5590 ms |
+| Queues empty after | 7919 ms | 7072 ms |
 | Parts the follow handled | 1 fetched, 0 merged locally | 1 fetched, 0 merged locally |
 
 The follow fetched the merged part instead of replaying 20 inserts and a
@@ -261,8 +269,8 @@ volumes are removed; `rejoin --wipe`.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| `rejoin --wipe`, command start to exit 0 | 6640 ms | 5399 ms |
-| of which until Keeper had joined | 2.6 s | 2.1 s |
+| `rejoin --wipe`, command start to exit 0 | 4935 ms | 5248 ms |
+| of which until Keeper had joined | 1.7 s | 2.0 s |
 
 ### s14 planned change of roles
 
@@ -271,10 +279,10 @@ lead, `promote` on the follow, `rejoin` on the old lead.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| `down` on the lead | 29182 ms | 29439 ms |
-| `promote` on the follow | 20591 ms | 20160 ms |
-| No node accepted writes for | 49778 ms | 49603 ms |
-| `rejoin` on the old lead | 13087 ms | 12714 ms |
+| `down` on the lead | 29600 ms | 29422 ms |
+| `promote` on the follow | 24948 ms | 25609 ms |
+| No node accepted writes for | 54552 ms | 55035 ms |
+| `rejoin` on the old lead | 13045 ms | 11642 ms |
 | Rows lost, parts set aside | 0, 0 | 0, 0 |
 
 Most of `down` is the ClickHouse server's own shutdown. Its log, read during
@@ -285,12 +293,12 @@ for "1 outstanding connections" twice.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| Old lead restarted by the runtime accepts an INSERT after | 5895 ms | 5762 ms |
+| Old lead restarted by the runtime accepts an INSERT after | 5728 ms | 5611 ms |
 | `up` on it | stops the stale Keeper, exit 1 | the same |
 | Its tables afterwards | read-only | read-only |
 | `guard` on the old lead, on the promoted node | exit 1, exit 0 | exit 1, exit 0 |
 | `up --strict-boot` on a lead whose peer is down | Keeper not started, exit 1 | the same |
-| `up --strict-boot --alone`: lead accepts an INSERT after the command | 4195 ms | 4609 ms |
+| `up --strict-boot --alone`: lead accepts an INSERT after the command | 1024 ms | 1032 ms |
 
 ### s16 `ON CLUSTER` while one node is down
 
@@ -299,9 +307,9 @@ for "1 outstanding connections" twice.
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| The statement returns | exit 159 after 16086 ms | exit 159 after 16068 ms |
+| The statement returns | exit 159 after 16113 ms | exit 159 after 15144 ms |
 | The table on the node that is up | exists | exists |
-| The returned node runs the queued statement after | 5761 ms | 5697 ms |
+| The returned node runs the queued statement after | 5600 ms | 734 ms |
 
 ```
 Code: 159. DB::Exception: Received from localhost:9000. DB::Exception: Distributed DDL task /clickhouse/task_queue/ddl/query-0000000003 is not finished on 1 of 2 hosts (0 of them are currently executing the task, 0 are inactive). They are going to execute the query in background. Was waiting for 15.
@@ -314,7 +322,7 @@ The error means "not finished everywhere yet", not "failed".
 | | Run 1 | Run 2 |
 |---|---|---|
 | Both nodes up | succeeds, row on both | succeeds, row on both |
-| Follow down, `insert_quorum_timeout = 5000` | fails after 5162 ms | fails after 5127 ms |
+| Follow down, `insert_quorum_timeout = 5000` | fails after 5117 ms | fails after 5130 ms |
 | The row of the failed INSERT on the lead | present once | present once |
 | An INSERT without `insert_quorum` | succeeds | succeeds |
 
@@ -322,14 +330,33 @@ The error means "not finished everywhere yet", not "failed".
 Code: 319. DB::Exception: Received from localhost:9000. DB::Exception: Unknown quorum status. The data was inserted in the local replica but we could not verify quorum. Reason: Timeout while waiting for quorum. (UNKNOWN_STATUS_OF_INSERT)
 ```
 
+### s20 the old lead returns long after the promote
+
+Added after the first CI run, where a `rejoin` that came more than about 80 s
+after its `promote` waited for nothing (CHANGELOG). The lead is killed, the
+follow is promoted and takes 50 rows, and the old lead stays away for 150 s
+before `rejoin`.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| The promoted Keeper's last line about the old lead, 150 s after the promote | try 30, backing off for 15000 ms | the same |
+| `rejoin` on the old lead, command start to exit 0 | 18604 ms | 18839 ms |
+| of which until Keeper had joined | 17.1 s | 17.4 s |
+| The old lead has the 50 rows written while it was away; `verify` | yes; IDENTICAL | yes; IDENTICAL |
+
+With Keeper's default of 20 tries the promoted Keeper would have stopped
+offering the place before the old lead came back
+([`dev-arm64-docker-late-rejoin-default-tries.log`](../test/results/dev-arm64-docker-late-rejoin-default-tries.log));
+clickduet raises the count, so it was still offering it, every 15 s by then.
+
 ### s19 bundle and load
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| `bundle` | 266833920 B in 7364 ms | 266833920 B in 3905 ms |
+| `bundle` | 266833920 B in 3812 ms | 266833920 B in 3644 ms |
 | `load` of a bundle with 1 MiB overwritten | refused, checksum mismatch | refused, checksum mismatch |
 | Image removed from the local store first | yes | no |
-| `load` | 10982 ms, image id as bundled | 3698 ms, image id as bundled |
+| `load` | 5663 ms, image id as bundled | 3034 ms, image id as bundled |
 | Program from the bundle | byte-identical, runs | byte-identical, runs |
 | Container from the loaded image with `--network none` | runs | runs |
 | `quadlet --dry-run` | two units, Keeper's with the guard; text only | the same |
@@ -337,5 +364,9 @@ Code: 319. DB::Exception: Received from localhost:9000. DB::Exception: Unknown q
 ## Not measured
 
 s02 (two voting Keepers) and s18 (the Quadlet units under systemd) from the
-plan were not run. Neither were two separate hosts, x86_64 or Podman. The
-full list is in [design.md](design.md#not-measured).
+plan were not run. Neither were two separate hosts. x86_64 Linux with Docker
+and with Podman is covered by CI only: every check passes there
+([`0.1.0-x86_64-ci-docker.log`](../test/results/0.1.0-x86_64-ci-docker.log),
+[`0.1.0-x86_64-ci-podman.log`](../test/results/0.1.0-x86_64-ci-podman.log)),
+and its timings are not compared on this page. The full list is in
+[design.md](design.md#not-measured).

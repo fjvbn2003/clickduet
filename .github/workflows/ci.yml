@@ -1,6 +1,6 @@
-# NOT MEASURED: this workflow has never run. It was written without a GitHub
-# repository to run it in. What was measured is in docs/scenarios.md and
-# test/results/.
+# The first runs found problems that the development host (macOS, Docker
+# Desktop, no ShellCheck) could not show; they are in CHANGELOG.md. The output
+# of a passing run is kept in test/results/0.1.0-x86_64-ci-*.log.
 #
 # actions/checkout is pinned to a commit. The pin is the one the sibling
 # project mariaduet uses (recorded there as the target of the tags v7 and
@@ -62,8 +62,8 @@ jobs:
         run: |
           "$CLICKDUET_RUNTIME" pull docker.io/clickhouse/clickhouse-server:26.8
           bin/clickduet version
-      # Two nodes, four containers, on the runner. A full run took 22 to 23 minutes
-      # on the arm64 development host; the runner's time is not known.
+      # Two nodes, four containers, on the runner. A passing run took 29 minutes
+      # with Docker and 36 with Podman (test/results/0.1.0-x86_64-ci-*.log).
       - name: Failure scenarios
         run: test/scenarios.sh
       - name: Keeper probes

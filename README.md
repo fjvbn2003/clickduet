@@ -127,20 +127,21 @@ The complete table, with both runs, is in
 
 | Event | What happens | Measured (run 1 / run 2) |
 |---|---|---|
-| Both nodes up | Both accept reads and writes. | `status` quorum insert: median 57 / 60 ms from the lead, 56 / 60 ms from the follow (s01) |
-| The follow is killed | The lead keeps accepting writes: 80 of 80 INSERTs. The follow catches up by itself when it is back. | caught up 6.4 / 10.8 s after its containers started (s03) |
-| The follow was away while the lead wrote and merged 1000000 rows | It fetches the merged part. | all rows 5.7 / 5.6 s after its containers started (s11) |
-| The follow lost its disks | `rejoin --wipe` refills it. | 2000000 rows (15.62 MiB): 6.6 / 5.4 s (s12) |
+| Both nodes up | Both accept reads and writes. | `status` quorum insert: median 47 / 55 ms from the lead, 54 / 49 ms from the follow (s01) |
+| The follow is killed | The lead keeps accepting writes: 80 of 80 INSERTs. The follow catches up by itself when it is back. | caught up 5.5 / 3.6 s after its containers started (s03) |
+| The follow was away while the lead wrote and merged 1000000 rows | It fetches the merged part. | all rows 5.6 / 5.6 s after its containers started (s11) |
+| The follow lost its disks | `rejoin --wipe` refills it. | 2000000 rows (15.62 MiB): 4.9 / 5.2 s (s12) |
 | The lead's containers are killed | The follow's INSERTs fail, `SELECT` keeps working. No failover. | first error after 5.2 / 5.1 s, all tables read-only after 5.3 / 5.2 s (medians of 5; s04) |
-| The link is cut | The lead keeps accepting writes. The follow turns read-only, later than above. | read-only after 17.6 to 30.1 s, median 29.9 / 29.9 s; writable 0.4 / 0.5 s after the link is back (s05) |
-| `promote` on the follow | The follow becomes the lead and accepts writes. | 20.4 / 20.6 s from command to exit 0 (medians of 3; s06) |
-| ... what was lost | Acknowledged single-row INSERTs not on the promoted node right after the promote. | 0, 1, 4 of 180, 161, 159 / 0, 2, 4 of 172, 151, 155 (s06) |
-| The old lead's machine boots | **It accepts writes again**; the promoted Keeper is not disturbed. | first INSERT accepted 5.6 to 6.0 s after its containers started (s06, s15) |
-| `rejoin` on the old lead, then `salvage --apply` | It follows the promoted node. Its unknown parts are set aside; the rows the pair lacked are inserted. | `rejoin` 16.6 to 29.8 s, median 29.4 / 29.4 s; afterwards 0 acknowledged rows missing, 0 duplicates, in all 6 passes (s08, s09) |
+| The link is cut | The lead keeps accepting writes. The follow turns read-only, later than above. | read-only after 17.9 to 30.1 s, median 29.9 / 29.9 s; writable 0.4 / 1.1 s after the link is back (s05) |
+| `promote` on the follow | The follow becomes the lead and accepts writes. | 25.3 / 25.7 s from command to exit 0 (medians of 3; s06) |
+| ... what was lost | Acknowledged single-row INSERTs not on the promoted node right after the promote. | 0, 0, 0 of 184, 178, 180 / 0, 0, 3 of 180, 180, 179 (s06) |
+| The old lead's machine boots | **It accepts writes again**; the promoted Keeper is not disturbed. | first INSERT accepted 5.5 to 5.7 s after its containers started (s06, s15) |
+| `rejoin` on the old lead, then `salvage --apply` | It follows the promoted node. Its unknown parts are set aside; the rows the pair lacked are inserted. | `rejoin` 15.6 to 29.8 s, median 16.4 / 29.4 s; afterwards 0 acknowledged rows missing, 0 duplicates, in all 6 passes (s08, s09) |
+| The old lead comes back 150 s after the promote | `rejoin` works as above; the promoted Keeper is still offering it its place. | `rejoin` 18.6 / 18.8 s, the 50 rows written meanwhile are on it (s20) |
 | Split brain (promote during a link cut; both sides take 50 rows) | `status` says `BOTH NODES SAY LEAD` on both. `rejoin` on the lower epoch, `salvage --apply`. | 150 rows on both nodes, 0 duplicates, also when the old lead had merged its rows with older ones (s10) |
-| Planned change of roles | `down`, `promote`, `rejoin`. Nothing lost. | no node accepted writes for 49.8 / 49.6 s (s14) |
-| `ON CLUSTER` DDL with one node down | Returns a timeout error; the node that is up has the table; the other runs it when it returns. | queued statement ran 5.8 / 5.7 s after the node's containers started (s16) |
-| `insert_quorum = 2` with one node down | The INSERT fails, and the row is on the local replica anyway. | fails after `insert_quorum_timeout` (set to 5 s: 5.2 / 5.1 s; s17) |
+| Planned change of roles | `down`, `promote`, `rejoin`. Nothing lost. | no node accepted writes for 54.6 / 55.0 s (s14) |
+| `ON CLUSTER` DDL with one node down | Returns a timeout error; the node that is up has the table; the other runs it when it returns. | queued statement ran 5.6 / 0.7 s after the node's containers started (s16) |
+| `insert_quorum = 2` with one node down | The INSERT fails, and the row is on the local replica anyway. | fails after `insert_quorum_timeout` (set to 5 s: 5.1 / 5.1 s; s17) |
 
 Error texts an application sees on the follow while the lead is gone:
 
@@ -163,7 +164,7 @@ same `INSERT` came back after about 143 s and 120 s respectively (s04). Set
 | Runtime | Docker 29.7.2 (Docker Desktop, kernel 7.0.12-linuxkit, 10 CPUs, 7.7 GiB) |
 | Host | macOS 26.5.2, Darwin 25.5.0, arm64; bash 3.2.57; Python 3.9.6 |
 | Topology | both nodes on one machine: four containers, one network as the link |
-| Runs | two complete runs of the scenarios (133 and 132 checks, 0 failed, 1387 s and 1339 s) and of the Keeper probes (10 checks each, 0 failed), 2026-12-10 UTC |
+| Runs | two complete runs of the scenarios (136 and 135 checks, 0 failed, 1615 s and 1676 s) and of the Keeper probes (10 checks each, 0 failed), 2026-12-14 UTC; two idle containers of another test rig ran on the same engine throughout |
 
 Raw output: [test/results/](test/results/).
 
@@ -181,7 +182,7 @@ Raw output: [test/results/](test/results/).
 - `salvage` compares whole rows. Identical rows count once, and a row the
   pair has changed since is inserted again in its old form.
 - A planned change of roles (`down`, `promote`, `rejoin`) stops writes for
-  about 50 s (s14).
+  about 55 s (s14).
 - The Raft port has no authentication. Firewall it to the peer
   ([SECURITY.md](SECURITY.md)).
 - One shard, two replicas. No TLS between the nodes in 0.1.0.
@@ -192,12 +193,15 @@ Raw output: [test/results/](test/results/).
   node reaches the other through published ports. Replication and the tool's
   own commands do not depend on it; if it does not work in your layout,
   create tables on one node and run `clickduet join` on the other.
-- **x86_64.** The amd64 image needs AVX2 (x86-64-v3).
-- **Podman** (rootless and rootful), SELinux, host directories as volumes.
+- **x86_64 and Linux outside CI.** The CI runs the scenarios and the Keeper
+  probes on GitHub's ubuntu-24.04 x86_64 runners with Docker 28.0.4 and with
+  Podman 4.9.3 as the runner's unprivileged user; all checks pass with both
+  (run [48927753722](https://github.com/fjvbn2003/clickduet/actions/runs/48927753722)). The amd64 image needs AVX2 (x86-64-v3); a CPU without it was not
+  tried.
+- **Rootful Podman**, SELinux, host directories as volumes.
 - **Quadlet units and `guard` under systemd.**
 - Data beyond tens of megabytes, sustained load, schema changes during a
   split, ClickHouse versions other than 26.8.61.11, upgrades.
-- The CI workflow in `.github/workflows/ci.yml` has never run.
 
 ## Documentation
 
