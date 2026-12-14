@@ -167,28 +167,44 @@ A runtime's own restart can bypass the guard (s06, s15). The generated
 Quadlet starts the server first and runs `clickduet guard` before Keeper.
 The guard waits for local SQL readiness. It refuses a peer with the wrong
 identity, a newer epoch or a competing lead at the same epoch.
+A refused start stays stopped until reviewed. Keeper uses `Restart=no`.
+The server can restart independently. Each user boot may still request
+both services. Review [manual handoff](recovery.md#moving-from-quadlet-to-manual-recovery)
+before touching a surviving learner.
 
-By default a lead can boot when the peer is unreachable. Use
-`up --strict-boot` for a direct start or `quadlet --strict-boot` when
-generating units to require a peer response. `up --alone` overrides this
-requirement for one manually supervised start. Keep external fencing in
-place. See [published ports and restarts](operations.md#published-ports-and-restarts).
+A restarted learner without its voter can wait three minutes before
+serving `lgif`. Inspection mode sets the initial Keeper wait to five
+seconds. It retains the non-voting configuration. Keeper 26.8 can reply
+to the session request with a 36-byte payload both on success and on
+rejection. Validate the whole response. A refusal carries protocol code
+42, the requested timeout, session ID zero and a zeroed password.
+A connected but silent learner can also time out without sending any
+bytes. Unexpected or incomplete replies block promotion, as does a live
+session. The operator must still fence the old lead independently.
+
+An existing lead requires a peer response by default. Only a supervised
+`up --alone --peer-fenced RECORD` may permit this existing lead to start
+while its peer is isolated. Neither a new lead nor a unit may use that
+exception. See [published ports and restarts](operations.md#published-ports-and-restarts).
 
 ## promote
 
-On the follow, with the lead gone:
+Use the [operator procedure](recovery.md) on the follow.
 
-1. Refuse if the peer's server answers or the local Keeper still completes a
-   client handshake (it has a leader). `--force` overrides.
-2. Print the local Keeper's log position. This is all the node can know: what
-   the lead accepted after that index is unknown here.
-3. Without `--accept-data-loss`, stop.
-4. Stop the Keeper container, copy its data directory into the config
-   directory (`keeper-backup-before-promote-*`), increase the epoch.
+1. Stop the old voter and prevent its return. A live peer, an uncertain
+   response or a working Keeper session blocks promotion.
+2. Check the server's role, node ID and epoch against disk. Record both
+   containers and start times, the Keeper term and received and committed
+   positions. Review the risk before requesting a code with `--plan`.
+3. Confirm with the single-use code, independent fence reference and
+   acceptance of possible loss. The CLI rechecks the peer and local state.
+4. Stop the approved Keeper by ID, back up its log and snapshots and check
+   the peer again. Only then remove the stopped Keeper and advance the epoch.
+
 5. Start Keeper with only itself in `raft_configuration`, on the new epoch's
    Raft port, with `--force-recovery` and no restart policy. Wait until
    `/keeper/config` lists exactly this node as `participant`.
-6. Replace that container with the normal one (restart policy, no flag) whose
+6. Replace that container with the normal one (no automatic restart) whose
    config already lists the other node as a learner on the new port.
 7. Wait until no replicated table is read-only and a test row can be inserted.
 
@@ -256,8 +272,9 @@ replica.
 On the node that is to follow (the old lead, or a follow that lost its
 disks), with the peer leading:
 
-1. Ask the peer. Refuse unless it says `lead`; refuse if this node has the
-   higher epoch.
+1. Preview with `rejoin`. A stopped node cannot ask the peer without
+   starting its server. After `--yes`, confirm the peer is the expected lead,
+   check both epochs and repeat the check before stopping any container.
 2. Stop the server and Keeper. Copy the Keeper data into the config directory
    (`keeper-backup-before-rejoin-*`), then empty the Keeper volume: this
    node's Keeper history is the branch that lost.
@@ -277,9 +294,13 @@ whose unknown parts hold more than half of its rows refuses to initialise and
 stays read-only; s10 produced exactly that (150 of 200 rows) before the
 setting was added. Nothing is deleted either way.
 
-`rejoin --wipe` also empties the ClickHouse data volume, removes this
-replica's registration from Keeper (`SYSTEM DROP REPLICA`), creates the
-peer's replicated tables again and lets them fetch everything (s12).
+`rejoin --wipe --yes` reserves new storage for replicated tables. It
+moves a host directory aside or creates a fresh named volume and verifies
+its random ownership label. The CLI records prior storage in `previous_data`.
+It removes this replica's registration from Keeper (`SYSTEM DROP REPLICA`),
+creates the peer's replicated tables and lets them fetch parts (s12).
+Keep independent backups. Local tables and any missing history still need
+a separate recovery decision.
 
 ## salvage
 

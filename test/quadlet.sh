@@ -66,9 +66,15 @@ if Ma guard --strict-boot >"$WORK/guard.log" 2>&1 || ! grep -q 'NOT started' "$W
 fi
 if systemctl --user start ${RIG}-a-keeper.service >"$WORK/start.log" 2>&1; then fail "strict boot allowed an isolated lead"; fi
 echo "Strict boot blocked the isolated voter as expected"
-systemctl --user stop ${RIG}-a-keeper.service
+systemctl --user start ${RIG}-b.service ${RIG}-b-keeper.service || fail "restart peer"
+waitq b 'SELECT 1' 1 90 >/dev/null || fail "peer SQL unavailable"
+Ma guard --strict-boot || fail "lead cannot confirm the returning follow"
+if systemctl --user is-active --quiet ${RIG}-a-keeper.service || podman container exists ${RIG}-a-keeper; then
+  fail "Keeper retried a refused start without the operator"
+fi
+[ "$(systemctl --user show --value -p NRestarts ${RIG}-a-keeper.service)" = 0 ] || fail "automatic retries"
 systemctl --user reset-failed ${RIG}-a-keeper.service 2>/dev/null || true
-systemctl --user start ${RIG}-b.service ${RIG}-b-keeper.service ${RIG}-a-keeper.service && wait_healthy || fail "recovery"
+systemctl --user start ${RIG}-a-keeper.service && wait_healthy || fail "recovery"
 q a -q "CREATE DATABASE quadlet_test ON CLUSTER duet" || fail "distributed DDL"
 [ "$(q b -q "EXISTS DATABASE quadlet_test")" = 1 ] || fail "DDL absent on B"
 q a -q "CREATE TABLE quadlet_test.events ON CLUSTER duet (id UInt64) ENGINE = ReplicatedMergeTree ORDER BY id" || fail "create table"

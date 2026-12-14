@@ -33,6 +33,7 @@ import shlex
 import shutil
 import socket
 import struct
+import stat
 import subprocess
 import sys
 import tarfile
@@ -75,6 +76,8 @@ class SqlError(Exception):
 
     def short(self):
         """The line that carries the server's error code, without the stack of client lines around it."""
+        if "AUTHENTICATION_FAILED" in self.msg or "authentication failed" in self.msg.lower():
+            return "peer authentication failed"
         if "All connection tries failed" in self.msg:
             # the reason is a few lines down: "Timeout exceeded while connecting ...", "Connection refused ..."
             why = [ln.strip() for ln in self.msg.splitlines() if "connecting to" in ln or "refused" in ln or "resolve" in ln]
@@ -260,7 +263,7 @@ def users_xml(password):
 """ % hashlib.sha256(password.encode()).hexdigest()
 
 
-def keeper_xml(st, alone=False):
+def keeper_xml(st, alone=False, inspecting=False):
     """alone: this node is the only member (what `promote` force-recovers into).
     Otherwise the lead votes and the follow is a learner: it gets the log, is never waited for, never votes."""
     port = raft_port(st["epoch"])
@@ -285,7 +288,7 @@ def keeper_xml(st, alone=False):
     <coordination_settings>
       <operation_timeout_ms>10000</operation_timeout_ms>
       <session_timeout_ms>30000</session_timeout_ms>
-      <raft_logs_level>information</raft_logs_level>
+      <raft_logs_level>information</raft_logs_level>%s
       <!-- How often Keeper offers a server that is in this file but not in the cluster its place. The
            default is 20: measured, a promoted Keeper then gave up on the old lead 78 s after its first try
            ("Configuration change (Add server 1) was not accepted by Raft after 20 retries") and a
@@ -297,7 +300,8 @@ def keeper_xml(st, alone=False):
     </raft_configuration>
   </keeper_server>
 </clickhouse>
-""" % (VERSION, st["epoch"], st["node"], KDATA, KDATA, ADD_TRIES, "\n      ".join(servers))
+""" % (VERSION, st["epoch"], st["node"], KDATA, KDATA,
+       "\n      <startup_timeout>5000</startup_timeout>" if inspecting else "", ADD_TRIES, "\n      ".join(servers))
 
 
 def read_secret(st):
@@ -305,7 +309,7 @@ def read_secret(st):
         return f.read().strip()
 
 
-def write_configs(st, keeper_alone=False, rejoining=False):
+def write_configs(st, keeper_alone=False, rejoining=False, inspecting=False):
     c = st["conf"]
     for d in ("server/config.d", "server/users.d", "client", "keeper"):
         os.makedirs(os.path.join(c, d), mode=0o700, exist_ok=True)
@@ -317,7 +321,7 @@ def write_configs(st, keeper_alone=False, rejoining=False):
         write_private(pw_file, "<config>\n  <user>default</user>\n  <password>%s</password>\n</config>\n" % pw)
         write_private(os.path.join(c, "server/users.d", "clickduet.xml"), users_xml(pw))
     write_private(os.path.join(c, "server/config.d", "clickduet.xml"), server_xml(st, secret, rejoining))
-    write_private(os.path.join(c, "keeper", "keeper.xml"), keeper_xml(st, keeper_alone))
+    write_private(os.path.join(c, "keeper", "keeper.xml"), keeper_xml(st, keeper_alone, inspecting))
     save_state(st)
 
 
@@ -373,7 +377,7 @@ def peer_facts(st, looks=1, timeout=20):
     """(facts, None) or (None, why). Asks the peer's server what it believes about itself.
     looks: how often to ask before "no answer" is believed, a second apart. The commands that act on
     an absent peer (promote, the boot guard) ask three times: one look can fail while the peer is there."""
-    why = None
+    why = uncertain = None
     for i in range(looks):
         if i:
             time.sleep(1)
@@ -382,11 +386,13 @@ def peer_facts(st, looks=1, timeout=20):
             f = macros_of(peer_sql(st, query, timeout))
         except SqlError as e:
             why = e.short()
+            if not why.startswith("no connection: "):
+                uncertain = why
             continue
         if not f:
             return None, "the peer answered but was not started by clickduet"
         return f, None
-    return None, why
+    return None, uncertain or why
 
 
 def qi(name):
@@ -400,18 +406,22 @@ def qs(text):
 def flw(st, cmd, timeout=3):
     """A Keeper four-letter command over the port bound to 127.0.0.1. '' when Keeper does not answer.
     This works when Keeper has no leader, which is exactly when the client program cannot connect."""
+    deadline = time.monotonic() + timeout
     try:
-        s = socket.create_connection(("127.0.0.1", st["keeper_port"]), timeout=timeout)
-        s.settimeout(timeout)
-        s.sendall(cmd.encode())
-        out = b""
-        while True:
-            b = s.recv(65536)
-            if not b:
-                break
-            out += b
-        s.close()
-        return out.decode("utf-8", "replace")
+        with socket.create_connection(("127.0.0.1", st["keeper_port"]), timeout=timeout) as sock:
+            sock.sendall(cmd.encode())
+            out = bytearray()
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return ""
+                sock.settimeout(remaining)
+                block = sock.recv(65536)
+                if not block:
+                    return out.decode("utf-8", "replace")
+                if len(out) + len(block) > 1024 * 1024:
+                    return ""
+                out.extend(block)
     except (OSError, socket.timeout):
         return ""
 
@@ -421,6 +431,8 @@ def flw_map(st, cmd, timeout=3):
     for line in flw(st, cmd, timeout).splitlines():
         p = line.split("\t")
         if len(p) == 2:
+            if p[0] in d:
+                return {}
             d[p[0]] = p[1]
     return d
 
@@ -433,34 +445,51 @@ def keeper_cli(st, query, timeout=15):
 
 
 def keeper_has_leader(st, timeout=1.5):
-    """True when Keeper answers a client handshake. A Keeper without a leader accepts the connection and
-    never answers it, and no four-letter command tells the two states apart (measured on 26.8: mntr, srvr,
-    stat and lgif read the same, and isro says "ro" for every learner, with or without a leader). The
-    client program then waits 5 s, three times (measured: 15.1 s), so the handshake is tried here first:
-    44 bytes of the ZooKeeper protocol, then a close request for the session it opened."""
+    """True for a new session, False for a refusal or a silent learner, None on ambiguity.
+
+    A disconnected learner can wait without sending a single byte. A restarted
+    learner can instead reject the same handshake with protocol version 42.
+    The length alone is identical for accepted and rejected handshakes.
+    """
     try:
         s = socket.create_connection(("127.0.0.1", st["keeper_port"]), timeout=timeout)
-    except (OSError, socket.timeout):
-        return False
+    except OSError:
+        return None
     try:
         s.settimeout(timeout)
-        # protocol version, last zxid seen, session timeout (ms), session id, password (16 zero bytes)
-        req = struct.pack(">iqiqi", 0, 0, 10000, 0, 16) + b"\0" * 16
+        req = struct.pack(">iqiqi", 0, 0, 10000, 0, 16) + bytes(16)
         s.sendall(struct.pack(">i", len(req)) + req)
-        head = b""
-        while len(head) < 4:
-            chunk = s.recv(4 - len(head))
-            if not chunk:
-                return False
-            head += chunk
+        end = time.monotonic() + timeout
+        packet = bytearray()
+        while len(packet) < 40:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return None
+            s.settimeout(remaining)
+            try:
+                block = s.recv(40 - len(packet))
+            except socket.timeout:
+                return None if packet else False
+            if not block:
+                return None
+            packet.extend(block)
+            if len(packet) >= 4 and packet[:4] != struct.pack(">i", 36):
+                return None
+        _, version, duration, session, size = struct.unpack(">iiiqi", packet[:24])
+        if duration <= 0 or size != 16:
+            return None
+        if version == 42 and session == 0 and duration == 10000 and packet[24:] == bytes(16):
+            return False
+        if version != 0 or session <= 0:
+            return None
         try:
             s.sendall(struct.pack(">iii", 8, 1, -11))    # length, xid, opcode Close
             s.recv(64)
-        except (OSError, socket.timeout):
+        except OSError:
             pass
         return True
-    except (OSError, socket.timeout):
-        return False
+    except OSError:
+        return None
     finally:
         s.close()
 
@@ -541,7 +570,7 @@ def common_run(st, name, restart):
 
 
 def server_cmd(st):
-    cmd = common_run(st, st["name"], "always") + ["--stop-timeout", "60"]
+    cmd = common_run(st, st["name"], "no") + ["--stop-timeout", "60"]
     if st["runtime"] == "docker" or os.geteuid() == 0:
         # the server opens many files; a rootless runtime cannot raise the limit above the user's own
         cmd += ["--ulimit", "nofile=262144:262144"]
@@ -556,8 +585,9 @@ def server_cmd(st):
 
 
 def keeper_cmd(st, recover=False):
-    # The recovery run must not come back by itself with the flag still on it.
-    cmd = common_run(st, st["name"] + "-keeper", "no" if recover else "always") + ["--stop-timeout", "30"]
+    # A normal Keeper might also have lost leadership while offline. All
+    # subsequent starts must run the boot guard or an operator's recovery.
+    cmd = common_run(st, st["name"] + "-keeper", "no") + ["--stop-timeout", "30"]
     cmd += ["-p", "127.0.0.1:%d:9181" % st["keeper_port"]]
     if st["raft_bind"] != "none":
         port = raft_port(st["epoch"])
@@ -574,7 +604,7 @@ def start(cmd, what):
         die("could not start %s: %s" % (what, err.strip()))
 
 
-def stop_container(runtime, name, grace, remove=True):
+def stop_container(runtime, name, grace, remove=True, expected_id=None):
     """Confirm identity and shutdown. An unavailable runtime is not evidence of a stopped node."""
     def call(*cmd):
         try:
@@ -607,18 +637,22 @@ def stop_container(runtime, name, grace, remove=True):
     if not current:
         return False
     cid, status = current
+    if expected_id is not None and expected_id != cid:
+        die("the container changed during recovery, leaving it alone", 1)
     stopped = ("exited", "stopped", "created", "configured")
     if status not in stopped:
         if call("stop", "-t", str(grace), cid).returncode:
             die("failed to stop %s. Inspect it before continuing" % name, 1)
         current = inspect(cid)
         if not current:
+            if not remove:
+                die("stopped container missing. Check its systemd unit before recovery", 1)
             return True
         if current[0] != cid or current[1] not in stopped:
             die("cannot confirm %s stopped. Check its restart policy and any systemd unit" % name, 1)
     if remove and call("rm", cid).returncode:
         die("failed to remove %s. Inspect the stopped container and any systemd unit" % name, 1)
-    return True
+    return cid
 
 
 def remove(st, name, grace):
@@ -659,8 +693,8 @@ def start_keeper(st, seconds=120, need_leader=True):
     return bool(wait_for(lambda: keeper_serving(st), seconds, 0.3))
 
 
-def stop_for_recovery(st, name, grace):
-    if not stop_container(st["runtime"], name, grace, remove=False):
+def stop_for_recovery(st, name, grace, expected_id=None):
+    if not stop_container(st["runtime"], name, grace, remove=False, expected_id=expected_id):
         die("cannot confirm that %s stopped. Recovery halted." % name, 1)
 
 
@@ -670,9 +704,9 @@ def remove_stopped(st, name):
         die("cannot remove the stopped container %s (%s). Recovery halted." % (name, err.strip()), 1)
 
 
-def backup_keeper(st, tag, offline=False):
+def backup_keeper(st, tag, offline=False, source_id=None):
     """Keep the log and snapshots even if down already removed the container."""
-    rt, name = st["runtime"], st["name"] + "-keeper"
+    rt, name = st["runtime"], source_id or st["name"] + "-keeper"
     if offline:
         volume = st["keeper_data"]
         if volume.startswith("/"):
@@ -700,19 +734,83 @@ def backup_keeper(st, tag, offline=False):
             remove_stopped(st, name)
 
 
+def rebuild_destination(st, requested):
+    """A replacement is always separate from the live data and Keeper volumes."""
+    if st["data"].startswith("/"):
+        if requested is not None:
+            die("--new-volume only applies to named data volumes", 1)
+        return None
+    name = requested if requested is not None else "clickduet-rebuild-" + secrets.token_hex(12)
+    if (not NAME_RE.fullmatch(name) or name in (st["data"], st["keeper_data"])
+            or name in st.get("previous_data", [])):
+        die("provide a fresh --new-volume distinct from the server and Keeper volumes", 1)
+    return name
+
+
+def move_directory(src):
+    path = src.rstrip("/")
+    if not path or os.path.realpath(path) != path or path == os.path.expanduser("~"):
+        die("refusing to move a root, home directory or indirect path. Check the configured storage.", 1)
+    if os.path.exists(path) and not os.path.isdir(path):
+        die("data path must be a directory", 1)
+    if not os.path.isdir(path) or not os.listdir(path):
+        return None
+    aside = "%s.old-%s-%s" % (path, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), secrets.token_hex(8))
+    try:
+        os.rename(path, aside)
+        os.mkdir(path, 0o700)
+    except OSError as e:
+        die("cannot prepare the server directory (%s). Check both %s and %s before retrying." % (e, path, aside), 1)
+    return aside
+
+
+def replace_server_data(st, destination):
+    old = st["data"]
+    if old.startswith("/"):
+        old = move_directory(old)
+    else:
+        volume = rebuild_destination(st, destination)
+        label, nonce = "clickduet.recovery", secrets.token_hex(16)
+        rt = st["runtime"]
+        # Both engines may return success for a pre-existing name. Only a
+        # newly created volume can carry this invocation's random label.
+        rc, out, _ = run([rt, "volume", "create", "--label", label + "=" + nonce, volume], timeout=60)
+        if rc or out.strip() != volume:
+            die("cannot create a fresh server volume. The old volume is retained.", 1)
+        rc, out, _ = run([rt, "volume", "inspect", volume], timeout=30)
+        try:
+            entry, = json.loads(out)
+            if rc or entry["Name"] != volume or entry["Labels"][label] != nonce:
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            die("cannot confirm ownership of the new volume. Check storage and choose a fresh --new-volume.", 1)
+        st["data"] = volume
+    if old:
+        st.setdefault("previous_data", []).append(old)
+    return old
+
+
+def preview_rejoin(st, args, peer=None):
+    say("This node is n%d (%s, epoch %d)." % (st["node"], st["role"], st["epoch"]))
+    if peer:
+        say("Selected lead: n%d at epoch %d. This node would become its learner." % (peer["node"], peer["epoch"]))
+    else:
+        say("Local server stopped. Cannot check the peer through it. Verify both nodes independently.")
+    say("Keep applications isolated. Back up both data sets before replacing this node's Keeper.")
+    if args.wipe:
+        say("Requested --wipe. A fresh data store will replace %s. Keep room for both copies." % st["data"])
+        say("Only replicated tables can be seeded. Local data must be restored separately.")
+    say("Nothing changed. Review the direction, then repeat with --yes to perform the rejoin.")
+    return 1
+
+
 def empty_store(st, key):
-    """Give the container an empty volume. A host directory is moved aside, never deleted."""
+    """Only the backed-up Keeper store may be reset here."""
+    if key != "keeper_data" or st.get("data") == st[key]:
+        die("refusing to empty a server data volume", 1)
     src = st[key]
     if src.startswith("/"):
-        if os.path.isdir(src) and os.listdir(src):
-            aside = "%s.old-%s" % (src.rstrip("/"), time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
-            try:
-                os.rename(src, aside)
-                os.makedirs(src, exist_ok=True)
-            except OSError as e:
-                die("could not move %s aside (%s); move it yourself and run the command again" % (src, e), 1)
-            return aside
-        return None
+        return move_directory(src)
     # Podman's force flag can also remove *other containers* using this
     # volume. A busy or inaccessible volume must stop the recovery here.
     rc, _, err = run([st["runtime"], "volume", "rm", src], timeout=120)
@@ -775,11 +873,43 @@ def new_state(args):
     return st, secret
 
 
+def check_inspection_start(st, args):
+    """Start from retained storage only after both managed containers have been removed."""
+    if (not st or st["role"] != "follow" or st.get("needs_lead") or args.role not in (None, "follow")
+            or args.set_image or args.alone or args.peer_fenced is not None):
+        die("--inspect-follow needs an existing initialized follow with its original image and role", 1)
+    if args.dry_run:
+        return
+    rc, out, _ = run([st["runtime"], "container", "ls", "-a", "--format", "{{.Names}}"], timeout=30)
+    if rc or {st["name"], st["name"] + "-keeper"}.intersection(out.splitlines()):
+        die("stop both units and confirm both containers are absent before --inspect-follow", 1)
+    for volume in (st["data"], st["keeper_data"]):
+        if volume.startswith("/"):
+            try:
+                with os.scandir(volume) as entries:
+                    present = not os.path.islink(volume) and next(entries, None) is not None
+            except OSError:
+                present = False
+        else:
+            present = (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", volume)
+                       and run([st["runtime"], "volume", "inspect", volume], timeout=30)[0] == 0)
+        if not present:
+            die("cannot confirm retained storage %s. Do not initialize a new follow during recovery" % volume, 1)
+
+
 def cmd_up(args):
     if not NAME_RE.match(args.name):
         die("--name must be a container name")
     st = load_state(args, must=False)
     fresh = st is None
+    if args.inspect_follow:
+        check_inspection_start(st, args)
+    if args.alone:
+        if fresh or st["role"] != "lead" or not valid_fence(args.peer_fenced):
+            die("--alone requires an existing lead and --peer-fenced RECORD after independent isolation", 1)
+        say("Operator reported the peer fenced under %s for this start." % args.peer_fenced)
+    elif args.peer_fenced is not None:
+        die("only specify --peer-fenced with an isolated start (--alone)", 1)
     if fresh:
         st, secret = new_state(args)
         if args.dry_run:
@@ -803,14 +933,25 @@ def cmd_up(args):
             say(" ".join(shlex.quote(c) for c in server_cmd(st)))
             say(" ".join(shlex.quote(c) for c in keeper_cmd(st)))
             return 0
-    write_configs(st)
+    # Without the voter the learner cannot form a quorum. In inspection mode
+    # let it serve diagnostic commands after a short initial wait. It still
+    # has no vote. Normal startup and promotion regenerate the regular config.
+    write_configs(st, inspecting=args.inspect_follow)
     ensure_network(st)
     # The server first: it starts without Keeper (replicated tables are read-only until Keeper is there),
     # and it is how this node asks the peer which of the two is the lead now.
     start_server(st, args.start_timeout)
+    if args.inspect_follow:
+        peer_outage(st, 3)
+        start_keeper(st, need_leader=False)
+        if not wait_for(lambda: flw_map(st, "lgif"), args.start_timeout, 0.5):
+            die("the local Keeper log is unavailable. Leave clients isolated and inspect both containers.", 1)
+        recovery_view(st)
+        say("Existing follow started for inspection only. No role changed. Keep all clients isolated.")
+        return 0
     peer, why = peer_facts(st, looks=3)
     if st["role"] == "lead":
-        reason = lead_boot_refusal(st, peer, why, args.strict_boot and not args.alone)
+        reason = lead_boot_refusal(st, peer, why, not fresh and not args.alone)
         if reason:
             say(reason)
             keeper = st["name"] + "-keeper"
@@ -1294,40 +1435,166 @@ def wait_writable(st, seconds):
     return time.time() - t0 if wait_for(writable, seconds, 0.3) else None
 
 
+# Each CLI is a standalone file, including in an offline bundle.
+PROMOTION_TTL = 300
+
+
+def promotion_options(parser):
+    parser.allow_abbrev = False
+    parser.add_argument("--plan", action="store_true",
+                        help="review the candidate and issue a one-use confirmation code valid for five minutes")
+    parser.add_argument("--confirm", metavar="CODE", help="use the code printed by promote --plan")
+    parser.add_argument("--peer-fenced", metavar="RECORD",
+                        help="attest that the old writer is isolated, giving the incident or change ID")
+
+
+def promotion_time():
+    # The preview and confirmation run in separate processes. Python 3.9 on
+    # macOS measures monotonic() relative to the start of each process.
+    steady = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000_000
+    return int(time.time()), steady
+
+
+def valid_fence(record):
+    return (re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}", record or "")
+            and record.lower() not in ("yes", "true", "ok", "no", "false", "none", "record"))
+
+
+def promotion_gate(args, state):
+    """Called under operation_lock. This records human intent. Only an external fence isolates a peer."""
+    if args.plan:
+        if args.accept_data_loss or args.confirm is not None or args.peer_fenced is not None:
+            die("review the plan separately from confirming it", 1)
+    else:
+        if (not args.accept_data_loss or not re.fullmatch("[0-9a-f]{24}", args.confirm or "")
+                or not valid_fence(args.peer_fenced)):
+            die("nothing changed. Review `promote --plan` first. Independently isolate the old writer, then "
+                "supply --confirm CODE --peer-fenced RECORD --accept-data-loss.", 1)
+    directory = os.path.expanduser("~/.cache/clickduet/recovery")
+    path = os.path.join(directory, hashlib.sha256(args.name.encode()).hexdigest() + ".json")
+    encoded = json.dumps([1, args.name, state], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
+    try:
+        if args.plan:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+        root = os.lstat(directory)
+        if not stat.S_ISDIR(root.st_mode) or root.st_uid != os.geteuid() or stat.S_IMODE(root.st_mode) != 0o700:
+            die("unsafe recovery directory, expected a private directory owned by this user", 1)
+        if args.plan:
+            code = secrets.token_hex(12)
+            wall, steady = promotion_time()
+            write_private(path, json.dumps(dict(code=code, wall=wall, steady=steady, state=fingerprint)) + "\n")
+            say("No role changed. Independently fence the old writer and prevent it from restarting.")
+            say("A connection failure does not prove isolation. Keep application writes stopped.")
+            say("Confirmation code: %s" % code)
+            say("Valid once for five minutes on this node with the same options. A new plan replaces this one.")
+            return False
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 1024):
+                die("unsafe confirmation file", 1)
+            saved = json.loads(os.read(fd, 1025))
+        finally:
+            os.close(fd)
+        wall, steady = promotion_time()
+        if (not isinstance(saved, dict) or saved.get("code") != args.confirm
+                or saved.get("state") != fingerprint
+                or type(saved.get("wall")) is not int or not 0 <= wall - saved["wall"] < PROMOTION_TTL
+                or type(saved.get("steady")) is not int or not 0 <= steady - saved["steady"] < PROMOTION_TTL):
+            die("confirmation expired, invalid or for different state. Inspect both nodes and make a new plan.", 1)
+        # Consume durably before touching the service, including on failed attempts.
+        if not os.path.samestat(info, os.lstat(path)):
+            die("confirmation changed during review", 1)
+        os.unlink(path)
+        root_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(root_fd)
+        finally:
+            os.close(root_fd)
+    except (OSError, ValueError, RecursionError) as exc:
+        die("cannot create or consume confirmation (%s). Check private storage and run `promote --plan`." % exc, 1)
+    say("Operator reported the old writer fenced under %s. Rechecking before recovery." % args.peer_fenced)
+    return True
+
+
+def recovery_process(st, name):
+    rc, out, _ = run([st["runtime"], "container", "inspect", "--format",
+                      "{{.Id}}|{{.State.Status}}|{{.State.StartedAt}}|{{.HostConfig.AutoRemove}}|"
+                      "{{.HostConfig.RestartPolicy.Name}}", name], timeout=20)
+    # The Podman timestamp includes both a numeric offset and a zone name.
+    parts = out.rstrip("\n").split("|")
+    if (rc or len(out.splitlines()) != 1 or len(parts) != 5 or not re.fullmatch("[a-f0-9]{64}", parts[0])
+            or parts[1] != "running" or not parts[2][:4].isdigit() or int(parts[2][:4]) < 1970):
+        die("cannot confirm the running process for %s. Inspect the container before recovery." % name, 1)
+    if parts[3:] != ["false", "no"]:
+        die("recovery requires containers without auto-removal or restart. Review the unit handoff procedure.", 1)
+    return [parts[0], parts[2]]
+
+
+def peer_outage(st, looks):
+    peer, why = peer_facts(st, looks=looks)
+    if peer:
+        die("the lead still answers. Stop and fence it before changing roles.", 1)
+    if not (why or "").startswith("no connection: "):
+        die("cannot establish a network outage (%s). Inspect the peer first." % why, 1)
+    return why
+
+
+def recovery_view(st):
+    if (st["role"] != "follow" or st["node"] not in (1, 2) or st.get("needs_lead")
+            or type(st["epoch"]) is not int or st["epoch"] < 1):
+        die("only a configured follow can be promoted", 1)
+    server = recovery_process(st, st["name"])
+    keeper = recovery_process(st, st["name"] + "-keeper")
+    live = macros_of(sql(st, "SELECT macro, substitution FROM system.macros", timeout=10))
+    if not live or any(live[k] != st[k] for k in ("node", "role", "epoch")):
+        die("local ClickHouse identity, role or epoch differs from disk. Inspect both nodes.", 1)
+    session = keeper_has_leader(st)
+    if session is None:
+        die("cannot validate the Keeper handshake. Check the local Keeper and inspect both nodes.", 1)
+    if session:
+        die("the lead still answers through Keeper. Leave both roles unchanged.", 1)
+    log = flw_map(st, "lgif")
+    positions = [log.get(k, "") for k in ("last_log_idx", "last_committed_log_idx", "last_log_term")]
+    if (not all(re.fullmatch(r"[0-9]{1,20}", v) for v in positions)
+            or not 0 < int(positions[1]) <= int(positions[0]) or not int(positions[2])):
+        die("missing or inconsistent Keeper log position. Inspect the learner before recovery.", 1)
+    return dict(settings=st, server=server, keeper=keeper, log=positions)
+
+
 def cmd_promote(args):
     st = load_state(args)
     if st["role"] == "lead":
-        say("this node is already the lead (epoch %d); nothing to do" % st["epoch"])
+        if args.plan or args.confirm or args.accept_data_loss or args.peer_fenced:
+            die("already a lead. Check both servers before retrying recovery.", 1)
+        say("this node is already the lead (epoch %d)" % st["epoch"])
         return 0
-    if not server_ready(st):
-        die("ClickHouse in container %s is not answering; start it first (`clickduet up`)" % st["name"], 1)
-    peer, why = peer_facts(st, looks=3)
-    serving = keeper_serving(st)
-    if (peer or serving) and not args.force:
-        say("The lead still answers (%s)." % ("its server says n%d %s epoch %d" % (peer["node"], peer["role"], peer["epoch"])
-                                             if peer else "this node's Keeper still hears its leader"))
-        say("Promoting now would leave two leads, each accepting writes the other never sees.")
-        say("For a planned change of roles: `clickduet down` on the lead, then `promote` here, then `rejoin` there.")
-        say("Nothing changed. (--force promotes anyway.)")
-        return 1
-    lg = flw_map(st, "lgif")
-    say("this node: n%d, follow, epoch %d" % (st["node"], st["epoch"]))
-    say("the lead: %s" % ("STILL REACHABLE, promoting anyway (--force)" if (peer or serving)
-                          else "unreachable (%s)" % (why or "no answer")))
-    say("Keeper log on this node: received up to index %s, applied up to %s"
-        % (lg.get("last_log_idx", "?"), lg.get("last_committed_log_idx", "?")))
-    say("The learner gets the log asynchronously. What the lead accepted after that index is not on this node,")
-    say("and this node cannot know how much that is. INSERTs the lead acknowledged in its last moments may be")
-    say("missing here; parts that are recorded in the log but were not fetched yet stay missing until the old")
-    say("lead comes back.")
-    if not args.accept_data_loss:
-        say("Nothing changed. Run again with --accept-data-loss to promote this node.")
-        return 1
+    why = peer_outage(st, 3)
+    view = recovery_view(st)
+    say("Candidate %s: n%d, follow, epoch %d" % (st["name"], st["node"], st["epoch"]))
+    say("Lead %s unreachable (%s)" % (st["hosts"][str(peer_id(st))], why))
+    say("Server container %s started %s." % tuple(view["server"]))
+    say("Keeper container %s started %s." % tuple(view["keeper"]))
+    say("Local Keeper received through index %s, committed through %s, term %s" % tuple(view["log"]))
+    say("Acknowledged INSERTs can be missing. A log entry does not prove that the part arrived.")
+    if not promotion_gate(args, view):
+        return 0
+    peer_outage(st, 1)
+    if recovery_view(load_state(args)) != view:
+        die("the server, Keeper or replication position changed. Inspect both nodes and re-plan.", 1)
     t0 = time.time()
     name = st["name"] + "-keeper"
-    stop_for_recovery(st, name, 30)
-    backup = backup_keeper(st, "before-promote-e%d" % st["epoch"])
-    remove_stopped(st, name)
+    keeper_id = view["keeper"][0]
+    stop_for_recovery(st, name, 30, expected_id=keeper_id)
+    backup = backup_keeper(st, "before-promote-e%d" % st["epoch"], source_id=keeper_id)
+    say("Keeper stopped. Pre-recovery backup: %s" % backup)
+    # A slow backup is long enough for the old lead to return.
+    peer_outage(st, 1)
+    if load_state(args) != st or recovery_process(st, st["name"]) != view["server"]:
+        die("the candidate changed during backup. Keeper remains stopped.", 1)
+    remove_stopped(st, keeper_id)
     old_epoch = st["epoch"]
     st["role"], st["epoch"] = "lead", old_epoch + 1
     write_configs(st, keeper_alone=True)
@@ -1337,7 +1604,7 @@ def cmd_promote(args):
         say("See `%s logs %s`. This node's state now says lead, epoch %d." % (st["runtime"], name, st["epoch"]))
         return 1
     t_keeper = time.time() - t0
-    # Again without the flag, restarting by itself from now on, and already listing the other node as the
+    # Again without the flag, already listing the other node as the
     # learner it will be after `rejoin`. Keeper adds it to the cluster when it first shows up.
     remove(st, name, 30)
     write_configs(st)
@@ -1355,7 +1622,7 @@ def cmd_promote(args):
     n = stuck_fetches(st, tries=-1)     # the only other replica is gone: nothing in the queue can be fetched now
     if n:
         say("%d part(s) are recorded in Keeper but exist only on the old lead. They arrive when it rejoins with" % n)
-        say("its disk; with `rejoin --wipe` they are lost.")
+        say("its disk. With `rejoin --wipe` you must recover them separately from the old storage.")
     say("The old lead still believes it leads. If it comes back, it accepts writes this node never sees until you")
     say("run `clickduet rejoin` there; keep applications away from it until then.")
     return 0 if w is not None else 1
@@ -1370,16 +1637,54 @@ def detached(st):
 
 
 def queues_empty(st):
+    """An empty queue can mean a missing table. Check both replicas of every table."""
+    query = ("SELECT database, table, zookeeper_path, replica_name, queue_size, is_readonly, "
+             "is_session_expired, active_replicas, total_replicas FROM %s")
+
+    def ready(rows, node):
+        tables = set()
+        for db, table, path, name, queue, readonly, expired, active, total in rows:
+            key = (db, table, path)
+            if (not db or not table or not path or key in tables or name != "n%d" % node
+                    or (queue, readonly, expired, active, total) != ("0", "0", "0", "2", "2")):
+                return set()
+            tables.add(key)
+        return tables
+
     try:
-        r = sql(st, "SELECT sum(queue_size), sum(is_readonly) FROM system.replicas", timeout=20)
-        return r and int(r[0][0] or 0) == 0 and int(r[0][1] or 0) == 0
-    except (SqlError, ValueError):
+        local = ready(sql(st, query % "system.replicas", timeout=20), st["node"])
+        if not local:
+            return False
+        remote = peer_sql(st, query % "clusterAllReplicas('{peer}', system.replicas)", timeout=20)
+        return local == ready(remote, peer_id(st))
+    except (SqlError, TypeError, ValueError):
         return False
+
+
+def rejoin_ready(st, peer, seconds):
+    if not wait_for(lambda: queues_empty(st), seconds, 0.5):
+        say("Both replicas must have matching tables, active sessions and empty queues. Check `clickduet status`.")
+        return False
+    current, _ = peer_facts(st)
+    try:
+        live = macros_of(sql(st, "SELECT macro, substitution FROM system.macros", timeout=10))
+    except SqlError:
+        live = None
+    expected = {st["node"]: "learner", peer_id(st): "participant"}
+    if (current != peer or not live or any(live[k] != st[k] for k in ("node", "role", "epoch"))
+            or keeper_members(st) != expected):
+        say("Cannot confirm both identities, roles, epochs and the two Keeper members. Inspect both hosts.")
+        return False
+    return True
 
 
 def cmd_rejoin(args):
     st = load_state(args)
+    if args.new_volume is not None and not args.wipe:
+        die("--new-volume requires --wipe", 1)
     if container_state(st, st["name"])[0] != "running":
+        if not args.yes:
+            return preview_rejoin(st, args)
         write_configs(st)
         ensure_network(st)
         start_server(st, args.start_timeout)
@@ -1398,10 +1703,15 @@ def cmd_rejoin(args):
     if st["role"] == "lead" and peer["epoch"] == st["epoch"]:
         die("both nodes say lead at epoch %d. Isolate the writers and reconcile both copies before rejoining."
             % st["epoch"], 1)
+    if not args.yes:
+        return preview_rejoin(st, args, peer)
     if st["role"] == "follow" and peer["epoch"] == st["epoch"] and not args.wipe:
         if wait_for(lambda: (keeper_members(st) or {}).get(st["node"]) == "learner", 10, 0.5):
-            say("this node already follows the peer at epoch %d; nothing to do" % st["epoch"])
-            say("(`rejoin --wipe` empties this node and fills it again from the peer.)")
+            if not rejoin_ready(st, peer, min(args.wait, 10)):
+                say("Already a learner. Check table creation with `clickduet join` and inspect both copies.")
+                return 1
+            say("this node already follows the peer at epoch %d. Both replicas are active." % st["epoch"])
+            say("(`rejoin --wipe` plans a rebuild on fresh storage.)")
             return 0
         # an earlier `rejoin` stopped waiting before the lead's Keeper had taken this node in
         say("this node's state says it follows the peer at epoch %d, but its Keeper is not a member of the"
@@ -1413,21 +1723,28 @@ def cmd_rejoin(args):
     zk_paths = []
     if args.wipe:
         zk_paths = [r[0] for r in peer_sql(st, "SELECT DISTINCT zookeeper_path FROM clusterAllReplicas('{peer}', system.replicas)")]
-    stop_for_recovery(st, st["name"], 60)
+    current, _ = peer_facts(st)
+    if not current or current != peer or load_state(args) != st:
+        die("the peer or node configuration changed. Inspect both nodes before rejoining.", 1)
+    destination = rebuild_destination(st, args.new_volume) if args.wipe else None
+    server_id = recovery_process(st, st["name"])[0]
+    stop_for_recovery(st, st["name"], 60, expected_id=server_id)
     kname = st["name"] + "-keeper"
-    offline = container_state(st, kname)[0] is None
-    if not offline:
-        stop_for_recovery(st, kname, 30)
-    backup = backup_keeper(st, "before-rejoin-e%d" % st["epoch"], offline=offline)
-    if not offline:
-        remove_stopped(st, kname)
+    # Only an authoritative listing can prove the old container is absent.
+    # Bind the backup and removal to the container we actually stopped.
+    keeper_id = stop_container(st["runtime"], kname, 30, remove=False)
+    backup = backup_keeper(st, "before-rejoin-e%d" % st["epoch"], offline=not keeper_id, source_id=keeper_id)
+    moved = None
+    if args.wipe:
+        remove_stopped(st, server_id)
+        moved = replace_server_data(st, destination)
+        if moved:
+            say("Previous server data retained at %s. New data store: %s." % (moved, st["data"]))
+    if keeper_id:
+        remove_stopped(st, keeper_id)
     aside = empty_store(st, "keeper_data")
     st["role"], st["epoch"] = "follow", peer["epoch"]
     write_configs(st, rejoining=True)
-    moved = None
-    if args.wipe:
-        remove_stopped(st, st["name"])
-        moved = empty_store(st, "data")
     start(keeper_cmd(st), "the Keeper container")
     # This Keeper cannot ask to be let in: the lead's Keeper offers it its place, and the longer the lead's
     # Keeper has been running without this node, the further apart its offers are (KEEPER_OFFERS).
@@ -1437,7 +1754,7 @@ def cmd_rejoin(args):
         if waited >= args.wait:
             say("Keeper on this node was not taken in by the lead's Keeper within %d s." % args.wait)
             say(KEEPER_OFFERS)
-            say("`clickduet rejoin` again keeps waiting (--wait SECONDS for longer). If it never happens, check that the")
+            say("`clickduet rejoin --yes` again keeps waiting (--wait SECONDS for longer). If it never happens, check that the")
             say("peer is the lead (`clickduet status` there) and that Raft port %d is open both ways."
                 % raft_port(st["epoch"]))
             return 1
@@ -1484,20 +1801,23 @@ def cmd_rejoin(args):
             last = e.short()
             time.sleep(1)
     else:
-        say("could not create the peer's tables here (%s); run `clickduet join` when the node is up" % last)
-    synced = wait_for(lambda: queues_empty(st), args.wait, 0.5)
+        write_configs(st)
+        say("could not create the peer's tables here (%s). Inspect `clickduet join` before retrying." % last)
+        return 1
     write_configs(st)       # back to the default check of local parts against Keeper
+    if not rejoin_ready(st, peer, args.wait):
+        say("Rejoin incomplete. Keep traffic isolated and inspect both copies before proceeding.")
+        return 1
     say("REJOINED: this node (was %s) now follows n%d at epoch %d; Keeper is a learner on Raft port %d"
         % (was, peer["node"], st["epoch"], raft_port(st["epoch"])))
-    say("  Keeper joined after %.1f s; %s after %.1f s%s%s"
-        % (t_keeper, "replication queues empty" if synced else "replication queues NOT empty", time.time() - t0,
+    say("  Keeper joined after %.1f s. Replicas active and queues empty after %.1f s%s%s"
+        % (t_keeper, time.time() - t0,
            "; %d table(s) created from the peer's definitions" % seeded if seeded else "",
            "; started with force_restore_data" if forced else ""))
     if backup:
         say("  this node's old Keeper data: %s" % backup)
-    for what in (aside, moved):
-        if what:
-            say("  moved aside, not deleted: %s" % what)
+    if aside:
+        say("  Keeper directory moved aside: %s" % aside)
     try:
         d = detached(st)
     except SqlError:
@@ -1506,7 +1826,7 @@ def cmd_rejoin(args):
         say("  %d part(s) of this node were not known to the peer's Keeper and were set aside (not deleted)." % len(d))
         say("  They hold rows the pair does not have, or rows it already has under another part name.")
         say("  `clickduet salvage` counts the rows in them that the tables do not have; `salvage --apply` inserts those.")
-    return 0 if synced else 1
+    return 0
 
 
 def detached_groups(st, databases):
@@ -1622,12 +1942,14 @@ def cmd_salvage(args):
 
 def lead_boot_refusal(st, peer, why, strict):
     if not peer:
+        if not (why or "").startswith("no connection: "):
+            return "Peer identity or access check failed (%s). Keeper was NOT started." % why
         if strict:
             return "The peer cannot be asked whether it took over (%s). --strict-boot: Keeper was NOT started." % why
         return None
     if peer["node"] != peer_id(st) or peer["role"] not in ("lead", "follow") or peer["epoch"] < 1:
         return "The peer identity, role or epoch is inconsistent. Inspect both servers before starting Keeper."
-    if peer["epoch"] > st["epoch"] or (peer["role"] == "lead" and peer["epoch"] == st["epoch"]):
+    if peer["epoch"] > st["epoch"] or peer["role"] == "lead":
         return ("The peer reports %s at epoch %d. This node believes it leads at epoch %d."
                 % (peer["role"], peer["epoch"], st["epoch"]))
     return None
@@ -1642,7 +1964,7 @@ def cmd_guard(args):
         say("Cannot check the peer through the local server. Keeper must not start here.")
         return 1
     peer, why = peer_facts(st, looks=3)
-    reason = lead_boot_refusal(st, peer, why, getattr(args, "strict_boot", False))
+    reason = lead_boot_refusal(st, peer, why, True)
     if reason:
         say(reason)
         return 1
@@ -1763,8 +2085,8 @@ def cmd_quadlet(args):
     """Podman Quadlet units for the two containers."""
     if not NAME_RE.fullmatch(args.name):
         die("--name must be a container name")
-    if args.alone:
-        die("--alone is a one-time override for up and cannot be saved in a unit")
+    if args.alone or args.peer_fenced is not None:
+        die("an isolated start is a one-time decision and cannot be saved in a unit")
     st = load_state(args, must=False)
     if st is None:
         st, secret = new_state(args)
@@ -1779,8 +2101,7 @@ def cmd_quadlet(args):
     c, name = st["conf"], st["name"]
     guard = [sys.executable or "python3", os.path.abspath(__file__), "guard", "--name", name,
              "--conf", c, "--wait-server", str(args.start_timeout)]
-    if args.strict_boot:
-        guard.append("--strict-boot")
+    guard.append("--strict-boot")
     # Podman 4.9 accepts --entrypoint via PodmanArgs but rejects the Entrypoint key.
     server = ["# written by clickduet %s" % VERSION, "[Unit]", "Description=clickduet node %d, ClickHouse server" % st["node"],
               "Wants=network-online.target", "After=network-online.target", "", "[Container]",
@@ -1791,7 +2112,8 @@ def cmd_quadlet(args):
                "Volume=%s" % mount(c + "/server/config.d", "/etc/clickhouse-server/config.d", True),
                "Volume=%s" % mount(c + "/server/users.d", "/etc/clickhouse-server/users.d", True),
                "Volume=%s" % mount(c + "/client", CLIENT_CONF, True),
-               "PodmanArgs=--entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(server_cmd(st), st["image"])), "",
+               "PodmanArgs=--stop-timeout=60", "PodmanArgs=--entrypoint=%s" % BIN,
+               "Exec=%s" % " ".join(unit_args(server_cmd(st), st["image"])), "",
                "[Service]", "Restart=always", "TimeoutStartSec=300", "TimeoutStopSec=90", "", "[Install]",
                "WantedBy=default.target", ""]
     port = raft_port(st["epoch"])
@@ -1804,10 +2126,12 @@ def cmd_quadlet(args):
         keeper.append("PublishPort=%s%d:%d" % (st["raft_bind"] + ":" if st["raft_bind"] else "", port, port))
     keeper += quadlet_args(st, "keeper")
     keeper += ["Volume=%s" % mount(st["keeper_data"], KDATA), "Volume=%s" % mount(c + "/keeper", KEEPER_CONF, True),
-               "PodmanArgs=--entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(keeper_cmd(st), st["image"])), "", "[Service]",
+               "PodmanArgs=--stop-timeout=30", "PodmanArgs=--entrypoint=%s" % BIN,
+               "Exec=%s" % " ".join(unit_args(keeper_cmd(st), st["image"])), "", "[Service]",
                "# do not start a Keeper that leads an old epoch when the peer has been promoted since",
                "ExecStartPre=" + " ".join(shlex.quote(arg) for arg in guard),
-               "Restart=always", "TimeoutStartSec=300", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target", ""]
+               # A refused start must stay stopped until it is reviewed.
+               "Restart=no", "TimeoutStartSec=300", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target", ""]
     if any("\n" in line or "\r" in line for line in server + keeper):
         die("a stored setting spans multiple lines. Check the node configuration")
     out = os.path.expanduser(args.out)
@@ -1938,8 +2262,9 @@ def main():
         p.add_argument("--init-retry", type=int, default=5,
                        help="seconds between a replicated table's attempts to find Keeper after a start (default 5; server default 60)")
         p.add_argument("--strict-boot", action="store_true",
-                       help="a lead whose peer does not answer does not start Keeper unless --alone is given")
-        p.add_argument("--alone", action="store_true", help="with --strict-boot: start Keeper although the peer does not answer")
+                       help="compatibility flag, strict boot is now the default on restart")
+        p.add_argument("--alone", action="store_true", help="one existing lead start after separately fencing the peer")
+        p.add_argument("--peer-fenced", metavar="RECORD", help="incident or change ID for --alone")
         p.add_argument("--skip-cpu-check", action="store_true")
         p.add_argument("--no-seed", action="store_true", help="do not create the peer's replicated tables on a follow")
         p.add_argument("--start-timeout", type=int, default=180, help="seconds to wait for a container to answer (default 180)")
@@ -1947,6 +2272,8 @@ def main():
 
     p = sub.add_parser("up", help="start this node's two containers and join the pair")
     start_opts(p)
+    p.add_argument("--inspect-follow", action="store_true",
+                   help="restart an existing follow for inspection during an outage, after stopping both units")
     p.set_defaults(fn=cmd_up)
 
     p = sub.add_parser("quadlet", help="write Podman Quadlet units for this node")
@@ -1990,13 +2317,16 @@ def main():
     p = sub.add_parser("promote", help="the lead is lost: make this follow the lead (force-recovers its Keeper)")
     node(p)
     p.add_argument("--accept-data-loss", action="store_true", help="required: what the lead did not ship is lost to the pair")
-    p.add_argument("--force", action="store_true", help="promote although the lead still answers (leaves two leads)")
+    promotion_options(p)
     p.add_argument("--wait", type=int, default=120, help="seconds to wait for each step (default 120)")
     p.set_defaults(fn=cmd_promote)
 
     p = sub.add_parser("rejoin", help="make this node follow the peer that was promoted")
     node(p)
-    p.add_argument("--wipe", action="store_true", help="empty this node's ClickHouse data and fill it again from the peer")
+    p.allow_abbrev = False
+    p.add_argument("--yes", action="store_true", help="confirm this node will give up its Keeper state to follow the peer")
+    p.add_argument("--wipe", action="store_true", help="retain the old server data and rebuild the replicated tables on fresh storage")
+    p.add_argument("--new-volume", help="fresh volume name for --wipe on named volumes (default: generated unique name)")
     p.add_argument("--no-seed", action="store_true")
     p.add_argument("--wait", type=int, default=900, help="seconds to wait for Keeper and for the queues (default 900)")
     p.add_argument("--start-timeout", type=int, default=180)
@@ -2011,7 +2341,7 @@ def main():
     p = sub.add_parser("guard", help="exit 1 if this lead was superseded (for a unit's ExecStartPre)")
     node(p)
     p.add_argument("--wait-server", type=check_limit, default=0, help="wait for local SQL readiness, seconds")
-    p.add_argument("--strict-boot", action="store_true", help="also refuse a lead start when the peer cannot be queried")
+    p.add_argument("--strict-boot", action="store_true", help="compatibility flag, the guard always refuses an isolated lead")
     p.set_defaults(fn=cmd_guard)
 
     p = sub.add_parser("bundle", help="write the image and this program into one file for an offline host")

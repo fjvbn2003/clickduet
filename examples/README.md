@@ -58,8 +58,7 @@ removed from it; a container from the loaded image ran with no network.
 On one server:
 
 ```sh
-umask 077
-clickduet secret > pair.secret
+(umask 077; set -C; clickduet secret > pair.secret)
 ```
 
 Copy `pair.secret` to the other server over a channel you trust. Both nodes
@@ -140,67 +139,76 @@ clickduet verify          # IDENTICAL: 3 tables, 1000002 rows
 
 ## 6. The follow is lost
 
-Nothing to do on the lead: it keeps accepting writes. When the follow is back
-(`clickduet up` after a reboot, or the runtime's restart policy), it catches
-up by itself. A follow that lost its disks:
-
-```sh
-clickduet rejoin --wipe
-```
+The lead may still accept writes. A returning follow with its disk can
+catch up. Keep clients out while verifying both copies. If the follow
+lost its disks, see [rebuilding on fresh storage](../docs/recovery.md).
+Leave enough space for both copies.
 
 ## 7. The lead is lost
 
-The follow answers `SELECT` and refuses `INSERT` and `ALTER`
-(`TABLE_IS_READ_ONLY`). Nothing fails over by itself: the follow cannot tell a
-dead lead from a cut cable, and guessing wrong gives you two diverging copies.
-A person decides. On the follow:
+### Operator-confirmed promotion
+
+A disconnected follow stays in that role. Pause application writes. Use
+independent power or management controls to prevent the old writer from
+serving clients or restarting. Record its identity and the evidence. The
+record ID documents your decision. This tool cannot enforce an external fence.
+
+Run the following on the follow. **Stop after the first command.** Review
+the candidate (server and keeper container ids and start times, epoch and keeper log positions), backups and client acknowledgements.
+If the loss is unacceptable, leave writes paused.
 
 ```sh
-clickduet promote                      # prints what will be lost and changes nothing
-clickduet promote --accept-data-loss
+clickduet promote --plan
 ```
 
-`promote` refuses while the lead still answers. What it cannot see is a lead
-that is alive behind a cut link, so check that yourself: is the old lead
-really down, or at least cut off from the applications?
+Confirm once within five minutes on the same host, as the same user and
+with the same options. Enter the displayed code and a non-secret incident
+or change reference on separate lines.
 
-Point the applications at the promoted node.
+```sh
+read -r CODE
+read -r RECORD
+clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+```
+
+Follow the [recovery and upgrade procedure](../docs/recovery.md) to rejoin
+the old node. Compare both copies and reconcile client acknowledgements
+before routing writes.
 
 ## 8. The old lead comes back
 
-It still believes it leads, and it accepts writes that the promoted node never
-sees (measured: about 6 s after its containers start). Keep applications away
-from it, then on the old lead:
+Keep the old voter disconnected from clients. Back up server and Keeper
+storage. Review the chosen direction and the peer's current epoch. If the
+local server is stopped, its preview cannot contact the peer. Check the
+other server directly.
 
 ```sh
 clickduet rejoin
-clickduet salvage             # rows in the set-aside parts that the pair does not have
-clickduet salvage --apply     # insert them
-clickduet verify
 ```
 
-`rejoin` empties the old lead's Keeper (after copying it into the config
-directory), makes it a learner of the promoted node and restarts the server.
-Parts the promoted node does not know are moved to `detached/`, never deleted.
+After deciding to make this node follow the confirmed lead, run
 
-To stop a superseded lead from starting its Keeper at boot, start the node
-with `clickduet up` (it asks the peer first), or use the Quadlet units, whose
-Keeper unit runs `clickduet guard` before it starts. Generate the units with
-`clickduet quadlet --strict-boot` to require a peer response on the lead.
+```sh
+clickduet rejoin --yes
+clickduet salvage
+```
+
+`rejoin --yes` replaces Keeper state and can move parts to `detached/`.
+Preserve a copy of detached parts. Inspect the missing rows and duplicates
+against client records. `salvage --apply` inserts entire rows. Review
+mutations and deletes first. Run `clickduet verify --wait 60` and check both
+roles before allowing writes. Regenerate both Quadlets after role changes.
 
 ## 9. Changing roles on purpose
 
-```sh
-# on the lead
-clickduet down
-# on the follow
-clickduet promote --accept-data-loss
-# on the old lead
-clickduet rejoin        # starts the server again and makes this node the follow
-```
+1. Pause application writes. Compare tables and verify empty queues.
+2. On the lead stop both services and prevent automatic restarts. For a
+   standalone setup use `clickduet down`.
+3. Complete the two separate approval steps in section 7 on the follow.
+4. Follow section 8 on the old lead before routing traffic.
 
-Measured: no node accepted writes for about 50 s (30 s of it is the lead's
-ClickHouse shutting down), and no row was lost.
+Allow for shutdown, operator review, recovery and validation time. The
+original stop-to-start timing excluded the review period.
 
 ## 10. Removing a node
 

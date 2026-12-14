@@ -207,6 +207,17 @@ s05() { echo "== s05 the link is cut"
   check "verify says IDENTICAL" Ma verify --wait 30
 }
 
+# For this isolated test rig only. Check the two processes through the
+# runtime, independently of the broken database connection.
+recover_b() {
+  local names plan code
+  names=$($CT ps --format '{{.Names}}') || return 1
+  if echo "$names" | grep -Eq "^$RIG-a(-keeper)?$"; then echo "A is still running"; return 1; fi
+  plan=$(Mb promote --plan) || return 1
+  code=$(echo "$plan" | sed -n 's/^Confirmation code: //p')
+  [ -n "$code" ] && Mb promote --confirm "$code" --peer-fenced "test-$RIG" --accept-data-loss
+}
+
 PROMOTE_MS=; KEEPER_S=; REJOIN_MS=
 failover() { # s06 to s09 in one pass
   local rep=$1 f="$WORK/acks" pids="" p n m out rc t0 tp tk stuck det c dup t stale=0
@@ -217,7 +228,7 @@ failover() { # s06 to s09 in one pass
   kill $pids 2>/dev/null; wait $pids 2>/dev/null
   cat "$f".? > "$f"; n=$(lines "$f")
   waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
-  t0=$(ms); out=$(Mb promote --accept-data-loss 2>&1); rc=$?; tp=$(( $(ms) - t0 ))
+  t0=$(ms); out=$(recover_b 2>&1); rc=$?; tp=$(( $(ms) - t0 ))
   tk=$(echo "$out" | sed -n 's/.*Keeper recovered in \([0-9.]*\) s.*/\1/p')
   [ $rc = 0 ] && ok "run $rep s06: promote on the follow: exit 0 after $tp ms (Keeper force-recovered in $tk s)" || { bad "run $rep: promote failed: $(echo "$out" | tail -3 | tr '\n' ' ')"; return; }
   PROMOTE_MS="$PROMOTE_MS $tp"; KEEPER_S="$KEEPER_S $tk"
@@ -227,10 +238,10 @@ failover() { # s06 to s09 in one pass
   block b app.t 1 1000 x
   [ "$(q b -q 'select count() from app.t')" = 1000 ] && ok "run $rep s07: a block the old lead had stored, sent again to the promoted node, is still deduplicated" || bad "run $rep s07: dedup lost, $(q b -q 'select count() from app.t') rows"
   start_node a
-  if t=$(accepts a $((6950000 + rep)) 60); then stale=1; echo "  run $rep s08: the old lead came back by itself and accepted an INSERT $t ms later (nothing fences it)"; else echo "  run $rep s08: the old lead came back and accepted no INSERT within 60 s"; fi
+  if t=$(accepts a $((6950000 + rep)) 60); then stale=1; echo "  run $rep s08: a manual runtime start bypassed the guard and accepted an INSERT $t ms later (nothing fences it)"; else echo "  run $rep s08: the old lead came back and accepted no INSERT within 60 s"; fi
   sleep 5
   running ${RIG}-a-keeper && running ${RIG}-b-keeper && ok "run $rep s08: both Keepers still run with the old lead back (Raft ports $(epoch_of a | awk '{print 9234 + ($1 - 1) % 2}') and $(epoch_of b | awk '{print 9234 + ($1 - 1) % 2}'))" || bad "run $rep s08: a Keeper stopped"
-  t0=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?; t=$(( $(ms) - t0 )); REJOIN_MS="$REJOIN_MS $t"
+  t0=$(ms); out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?; t=$(( $(ms) - t0 )); REJOIN_MS="$REJOIN_MS $t"
   [ $rc = 0 ] && ok "run $rep s08: rejoin on the old lead: exit 0 after $t ms" || { bad "run $rep s08: rejoin exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; }
   echo "$out" | grep -E 'Keeper joined|force_restore' | sed 's/^ */         /'
   det=$(q a -q "select count() from system.detached_parts where database = 'app'")
@@ -267,10 +278,25 @@ splitbrain() { # splitbrain merge|nomerge
   [ "$how" = merge ] && q a -q "optimize table app.w final"
   waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
   out=$(Mb promote --accept-data-loss 2>&1); rc=$?
-  [ $rc = 0 ] && ok "the follow cannot tell a cut link from a dead lead: promote went through without --force" || { bad "promote during the cut: $(echo "$out" | tail -2 | tr '\n' ' ')"; linkheal; return; }
+  if [ "$rc" = 1 ] && [ "$(role_of b)" = follow ] && echo "$out" | grep -q -- '--peer-fenced'; then
+    ok "loss acceptance alone cannot promote across a partition"
+  else
+    bad "unsafe or unexpected response during the cut: $(echo "$out" | tail -2)"
+    return 1
+  fi
+  if Mb promote --accept-data-loss --force >"$WORK/force.log" 2>&1; then
+    bad "legacy --force bypassed the operator decision"
+    return 1
+  fi
+  kill_node a || { bad "failed to stop A"; return 1; }
+  out=$(recover_b 2>&1); rc=$?
+  [ "$rc" = 0 ] && ok "confirmed recovery after stopping both A processes" || { bad "promotion failed: $out"; return 1; }
+  # Simulate a separate operator bypassing the guard after a successful recovery.
+  start_node a
+  waitq a "select 1" 1 60 >/dev/null || { bad "old server restart"; return 1; }
   $CT network disconnect ${RIG}-link ${RIG}-b-keeper >/dev/null 2>&1   # promote made a new Keeper container; on the rig that put it back on the link
   q b -q "insert into app.w select number + 2001, 'b' from numbers(50)"
-  [ "$(q a -q "select count() from app.w where src = 'a'")/$(q b -q "select count() from app.w where src = 'b'")" = 50/50 ] && ok "split brain: both nodes accepted 50 rows the other does not have" || bad "split brain writes"
+  [ "$(q a -q "select count() from app.w where src = 'a'")/$(q b -q "select count() from app.w where src = 'b'")" = 50/50 ] && ok "deliberately bypassing the guard produced two leaders with 50 rows the other does not have" || bad "split brain writes"
   linkheal; sleep 15
   running ${RIG}-a-keeper && running ${RIG}-b-keeper && running ${RIG}-a && running ${RIG}-b && ok "15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)" || bad "a container stopped after the link came back"
   out=$(Ma status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the old lead says BOTH NODES SAY LEAD (exit 1)" || bad "status on the old lead (exit $rc): $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
@@ -285,8 +311,8 @@ sys.exit(0 if not r["healthy"] and "split_brain" in r["reasons"] else 1)'; then
   else bad "expected split_brain: $degraded (rc=$check_rc)"; fi
   Ma verify >/dev/null 2>&1; rc=$?; [ $rc != 0 ] && ok "verify does not call the two sides identical (exit $rc)" || bad "verify during split brain said identical"
   echo "  $(Ma verify 2>&1 | tail -2 | tr '\n' ' ' | cut -c1-200)"
-  Mb rejoin >/dev/null 2>&1; [ $? = 1 ] && ok "rejoin on the node with the higher epoch refuses" || bad "rejoin on the promoted node did not refuse"
-  out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?; [ $rc = 0 ] && ok "rejoin on the old lead: exit 0" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; return; }
+  Mb rejoin --yes >/dev/null 2>&1; [ $? = 1 ] && ok "rejoin on the node with the higher epoch refuses" || bad "rejoin on the promoted node did not refuse"
+  out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?; [ $rc = 0 ] && ok "rejoin on the old lead: exit 0" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; return; }
   det=$(q a -q "select count() from system.detached_parts where database = 'app'")
   echo "  after the rejoin: rows by origin $(show "select src, count() from app.w group by src order by src"); the old lead set $det part(s) aside"
   [ "$(q a -q "select count() from app.w where src = 'a'")" = 0 ] && ok "the 50 rows written on the old lead during the split are in no table now (they are in detached parts)" || bad "old lead rows still in the table"
@@ -299,7 +325,7 @@ sys.exit(0 if not r["healthy"] and "split_brain" in r["reasons"] else 1)'; then
   [ "$c" = 150 ] && [ "$dup" = 0 ] && ok "salvage --apply brought the 50 rows back on both nodes: 150 rows, 0 duplicate ids" || bad "after salvage: $c rows, $dup duplicate ids"
   check "verify says IDENTICAL" Ma verify --wait 60
 }
-s10() { echo "== s10 split brain: the link is cut and the follow is promoted"
+s10() { echo "== s10 split brain: block unconfirmed promotion, then simulate a manual restart of a stale lead"
   echo "-- the old lead only inserts during the split"; splitbrain nomerge
   echo "-- the old lead also merges its parts during the split (OPTIMIZE FINAL): its new rows end up in one part with rows the pair already has"; splitbrain merge
 }
@@ -324,9 +350,21 @@ s12() { echo "== s12 the follow loses its disks and comes back empty"
   fresh || return
   q a -q "insert into app.t select number, toString(number) from numbers(2000000)"; synced 60
   Mb down >/dev/null; $CT volume rm ${RIG}-b-data ${RIG}-b-keeper-data >/dev/null 2>&1
-  t0=$(ms); out=$(Mb rejoin --wipe --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  out=$(Mb rejoin --wipe 2>&1); rc=$?
+  if [ "$rc" = 1 ] && echo "$out" | grep -q -- '--yes' && ! $CT container inspect "$RIG-b" >/dev/null 2>&1; then
+    ok "rejoin --wipe preview leaves the stopped server alone"
+  else
+    bad "preview did not preserve stopped state: $out"
+    return 1
+  fi
+  t0=$(ms); out=$(Mb rejoin --yes --wipe --new-volume "$RIG-b-reseed" --wait "$REJOIN_WAIT" 2>&1); rc=$?
   [ $rc = 0 ] && ok "rejoin --wipe on the empty follow: exit 0 after $(( $(ms) - t0 )) ms" || bad "rejoin --wipe exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-400)"
   echo "$out" | grep -E 'Keeper joined' | sed 's/^ */         /'
+  if $CT volume inspect "$RIG-b-data" "$RIG-b-reseed" >/dev/null 2>&1; then
+    ok "rebuilding created a separate server volume and kept its predecessor"
+  else
+    bad "missing retained or new volume"
+  fi
   [ "$(q b -q 'select count() from app.t')" = 2000000 ] && ok "the follow has all 2000000 rows again ($(q b -q "select formatReadableSize(sum(bytes_on_disk)) from system.parts where database = 'app' and active"))" || bad "rows on the follow: $(q b -q 'select count() from app.t' 2>&1 | tail -1)"
   check "status says HEALTHY" Mb status
   check "verify says IDENTICAL" Ma verify --wait 60
@@ -338,10 +376,13 @@ s14() { echo "== s14 planned change of roles: down on the lead, promote on the f
   q a -q "insert into app.t select number, 'x' from numbers(100000)"; synced 30
   out=$(Mb promote --accept-data-loss 2>&1); [ $? = 1 ] && echo "$out" | grep -q 'still answers' && ok "promote refuses while the lead answers (no --force)" || bad "promote with a live lead: $(echo "$out" | tail -2 | tr '\n' ' ')"
   t0=$(ms); Ma down >/dev/null; t1=$(ms)
-  out=$(Mb promote --accept-data-loss 2>&1); rc=$?
-  [ $rc = 0 ] && ok "down on the lead took $(( t1 - t0 )) ms, promote on the follow $(( $(ms) - t1 )) ms: no node accepted writes for $(( $(ms) - t0 )) ms" || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
+  Mb down > /dev/null || { bad "handoff shutdown"; return; }
+  out=$(Mb up --inspect-follow 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ "$(role_of b)" = follow ] && ok "a stopped follow starts for inspection with unchanged role" || { bad "inspection failed: $(echo "$out" | tail -3 | tr '\n' ' ')"; return; }
+  out=$(recover_b 2>&1); rc=$?
+  [ $rc = 0 ] && ok "down on the lead took $(( t1 - t0 )) ms, inspection and promotion $(( $(ms) - t1 )) ms: write outage in this drill $(( $(ms) - t0 )) ms" || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
   [ "$(q b -q 'select count() from app.t')" = 100000 ] && ok "the new lead has all 100000 rows" || bad "rows on the new lead"
-  t0=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  t0=$(ms); out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?
   [ $rc = 0 ] && ok "rejoin on the old lead: exit 0 after $(( $(ms) - t0 )) ms" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; }
   [ "$(q a -q "select count() from system.detached_parts where database = 'app'")" = 0 ] && ok "nothing was set aside on the old lead (it had been stopped cleanly)" || note "detached parts on the old lead: $(q a -q "select count() from system.detached_parts where database = 'app'")"
   if find "$WORK/conf-a" -type f -path '*/keeper-backup-before-rejoin-*/*' | grep -q .; then
@@ -356,23 +397,24 @@ s15() { echo "== s15 a superseded lead is started again; strict boot"
   local t out rc
   fresh || return
   kill_node a; waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
-  Mb promote --accept-data-loss >/dev/null 2>&1 || { bad "promote"; return; }
+  recover_b >/dev/null || { bad "promote"; return; }
   start_node a
-  if t=$(accepts a 7000001 60); then echo "  the runtime restarted the old lead's containers; it accepted an INSERT after $t ms"; else echo "  the old lead accepted no INSERT within 60 s"; fi
+  if t=$(accepts a 7000001 60); then echo "  a manual start bypassed the boot guard for the old lead; it accepted an INSERT after $t ms"; else echo "  the old lead accepted no INSERT within 60 s"; fi
   out=$(Ma up 2>&1); rc=$?
   [ $rc = 1 ] && echo "$out" | grep -q 'has been stopped' && ok "up on the old lead sees the peer's higher epoch, stops the stale Keeper and exits 1" || bad "up on the superseded lead: exit $rc: $(echo "$out" | tail -3 | tr '\n' ' ')"
   waitq a "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null && ok "the old lead's tables are read-only afterwards" || bad "old lead still writable after up"
   Ma guard >/dev/null 2>&1; [ $? = 1 ] && ok "guard exits 1 on the superseded lead" || bad "guard"
-  Mb guard >/dev/null 2>&1; [ $? = 0 ] && ok "guard exits 0 on the promoted node" || bad "guard on the promoted node"
-  Ma rejoin --wait "$REJOIN_WAIT" >/dev/null 2>&1 && ok "rejoin on the old lead" || { bad "rejoin"; keeper_says b; }
+  Mb guard >/dev/null 2>&1; [ $? = 1 ] && ok "guard also blocks a restart with a conflicting older lead" || bad "guard on the promoted node"
+  Ma rejoin --yes --wait "$REJOIN_WAIT" >/dev/null 2>&1 && ok "rejoin on the old lead" || { bad "rejoin"; keeper_says b; }
   Ma salvage --apply >/dev/null 2>&1; synced 60
   [ "$(show 'select count() from app.w where id = 7000001')" = "A=[1] B=[1]" ] && ok "the row the stale lead had taken is on both nodes after salvage --apply" || note "stale row: $(show 'select count() from app.w where id = 7000001')"
   check "verify says IDENTICAL" Ma verify --wait 60
   # strict boot: b leads now, a follows
   kill_node a; Mb down >/dev/null
-  out=$(Mb up --strict-boot 2>&1); rc=$?
-  [ $rc = 1 ] && echo "$out" | grep -q 'NOT started' && ok "up --strict-boot on a lead whose peer does not answer leaves Keeper down (exit 1)" || bad "strict boot: exit $rc: $(echo "$out" | tail -2 | tr '\n' ' ')"
-  Mb up --strict-boot --alone >/dev/null 2>&1 && t=$(accepts b 7000002 60) && ok "up --strict-boot --alone starts Keeper; the lead accepted an INSERT $t ms after the command returned" || bad "strict boot --alone"
+  out=$(Mb up 2>&1); rc=$?
+  [ $rc = 1 ] && echo "$out" | grep -q 'NOT started' && ok "default up on a lead whose peer does not answer leaves Keeper down (exit 1)" || bad "strict boot: exit $rc: $(echo "$out" | tail -2 | tr '\n' ' ')"
+  if Mb up --alone >"$WORK/alone.out" 2>&1; then bad "unattested isolated start"; return 1; fi
+  Mb up --alone --peer-fenced "test-$RIG" >/dev/null 2>&1 && t=$(accepts b 7000002 60) && ok "confirmed up --alone starts Keeper; the lead accepted an INSERT $t ms after the command returned" || bad "strict boot --alone"
 }
 
 s20() { echo "== s20 the old lead returns long after the promote"
@@ -381,14 +423,14 @@ s20() { echo "== s20 the old lead returns long after the promote"
   q a -q "insert into app.w select number + 1, 'pre' from numbers(50)"; synced 30
   kill_node a
   waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
-  out=$(Mb promote --accept-data-loss 2>&1) || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
+  out=$(recover_b 2>&1) || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
   t0=$(ms)
   q b -q "insert into app.w select number + 2001, 'b' from numbers(50)"
   echo "  the old lead stays away for $late s. With Keeper's default of 20 tries the promoted Keeper stops offering it its place after about 80 s."
   sleep "$late"
   echo "  the promoted Keeper's last line about it, $(( ($(ms) - t0) / 1000 )) s after the promote:"; keeper_says b 1
   start_node a; waitq a "select 1" 1 120 >/dev/null
-  t1=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  t1=$(ms); out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?
   [ $rc = 0 ] && ok "rejoin on the old lead $(( (t1 - t0) / 1000 )) s after the promote: exit 0 after $(( $(ms) - t1 )) ms" || { bad "rejoin $(( (t1 - t0) / 1000 )) s after the promote: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-400)"; keeper_says b; return; }
   echo "$out" | grep -E 'Keeper joined' | sed 's/^ */         /'
   [ "$(q a -q "select count() from app.w")" = 100 ] && ok "the old lead has the 50 rows that were written while it was away" || bad "rows on the old lead: $(q a -q "select count() from app.w") of 100"

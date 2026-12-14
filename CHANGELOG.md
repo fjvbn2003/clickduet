@@ -7,6 +7,30 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Require a five-minute, single-use `promote --plan` confirmation, a
+  separate `--peer-fenced` record and explicit acceptance of possible
+  write loss. Remove the promotion override `--force`. See the
+  [recovery guide](docs/recovery.md) before upgrading.
+- Check the identity of the server and Keeper and recheck the remote
+  voter after backup. Existing leads require a peer response on restart.
+  An isolated `up --alone` requires a fence record. Recreate old containers
+  and regenerate both Quadlets when upgrading.
+- Preview a rejoin without starting containers. Require `rejoin --yes`
+  before replacing Keeper state. Rebuild with `--wipe` on fresh storage,
+  keeping the previous server data. Account for the additional disk space.
+- Keep a refused Keeper unit stopped. Use `up --inspect-follow` for a
+  [manual handoff](docs/recovery.md#moving-from-quadlet-to-manual-recovery).
+  Refuse recovery with ephemeral or automatically restarted containers.
+  Validate both accepted and rejected Keeper handshakes.
+- Limit systemd test cleanup to units owned by the test.
+
+### Operations
+
+- Record [two manual recovery drills](test/results/manual-recovery.md)
+  on separate hosts, with a process kill, VM halt and rejoin on the original disk.
+
 - Isolate test containers, volumes, networks and files by run. `make clean`
   lists runs. Use `make clean RUN=<run-id>` to remove one inactive run.
 - Use a temporary image tag for the offline restore drill. Preserve existing tags.

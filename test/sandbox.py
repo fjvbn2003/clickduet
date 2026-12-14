@@ -13,9 +13,9 @@ from pathlib import Path
 TOOL = "clickduet"
 PREFIX = "cd"
 CONTAINERS = "a b a-keeper b-keeper p-k1 p-k2 p-addr".split()
-VOLUMES = "a-data b-data a-keeper-data b-keeper-data p-k1-data p-k2-data".split()
+VOLUMES = "a-data b-data b-reseed a-keeper-data b-keeper-data p-k1-data p-k2-data".split()
 NETWORKS = "link lan-a lan-b p-net".split()
-UNITS = "a b a-keeper b-keeper".split()
+UNITS = "a-keeper b-keeper a b".split()
 BASE = Path(os.environ.get(TOOL.upper() + "_TEST_DIR") or Path(__file__).resolve().parents[1] / ".work")
 PATTERN = re.compile(PREFIX + "-[a-f0-9]{24}")
 
@@ -143,7 +143,12 @@ def remove_units(directory):
         stopped = manager("stop", service, required=False)
         check(stopped in (0, 5), "could not stop " + service)
         if stopped == 0:
-            manager("reset-failed", service)
+            # systemd can unload a successful transient unit immediately.
+            # reset-failed on a cleanly stopped unit can itself return 1.
+            failed = manager("is-failed", service, required=False)
+            check(failed in (0, 1), "could not inspect " + service)
+            if failed == 0:
+                manager("reset-failed", service)
         check(target.is_symlink() and os.readlink(target) == str(source), "unit changed during cleanup")
         target.unlink()
         record.unlink()

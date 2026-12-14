@@ -201,7 +201,7 @@ class Recovery(unittest.TestCase):
         with mock.patch.dict(guard.__globals__, load_state=lambda args: st, server_ready=lambda st: True,
                              peer_facts=mock.Mock(return_value=(None, "timeout")), say=mock.Mock()):
             self.assertEqual(guard(args), 1)
-            self.assertEqual(guard(argparse.Namespace(wait_server=0, strict_boot=False)), 0)
+            self.assertEqual(guard(argparse.Namespace(wait_server=0, strict_boot=False)), 1)
             st["role"] = "follow"
             self.assertEqual(guard(args), 0)
 
@@ -209,19 +209,26 @@ class Recovery(unittest.TestCase):
         guard = tool["cmd_guard"]
         st = {"name": "test", "node": 1, "role": "lead", "epoch": 4}
         args = argparse.Namespace(wait_server=0, strict_boot=False)
-        for changes in ({"node": 1}, {"node": 3}, {"role": "invalid"}, {"epoch": 5}):
+        for changes in ({"node": 1}, {"node": 3}, {"role": "invalid"}, {"epoch": 5}, {"role": "lead", "epoch": 3}):
             peer = dict({"node": 2, "role": "follow", "epoch": 4}, **changes)
             with mock.patch.dict(guard.__globals__, load_state=lambda args: st, server_ready=lambda st: True,
                                  peer_facts=mock.Mock(return_value=(peer, None)), say=mock.Mock()):
                 self.assertEqual(guard(args), 1, peer)
 
-    def test_quadlet_honors_strict_boot_and_waits_for_the_server(self):
+    def test_a_missing_or_malformed_identity_cannot_be_overridden(self):
+        st = dict(name="test", node=1, role="lead", epoch=3)
+        refuse = tool["lead_boot_refusal"]
+        for reason in ("authentication failed", "peer answered without macros", None):
+            self.assertIsNotNone(refuse(st, None, reason, False))
+        self.assertIsNone(refuse(st, None, "no connection: all connection tries failed", False))
+
+    def test_quadlet_defaults_to_strict_boot_and_waits_for_the_server(self):
         with tempfile.TemporaryDirectory() as d:
             secret = Path(d, "secret")
             secret.write_text("example-secret-for-testing")
             p = subprocess.run([sys.executable, str(CLI), "quadlet", "--dry-run", "--name", "check",
                                 "--role", "lead", "--node-id", "1", "--advertise", "192.0.2.10",
-                                "--peer", "192.0.2.11", "--runtime", "podman", "--strict-boot",
+                                "--peer", "192.0.2.11", "--runtime", "podman",
                                 "--conf", str(Path(d, "conf with spaces")), "--secret-file", str(secret)],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -229,6 +236,11 @@ class Recovery(unittest.TestCase):
             self.assertIn("--strict-boot", pre)
             self.assertIn("--wait-server", pre)
             self.assertEqual(p.stdout.count("PodmanArgs=--entrypoint=/usr/bin/clickhouse"), 2)
+            self.assertIn("PodmanArgs=--stop-timeout=60", p.stdout)
+            self.assertIn("PodmanArgs=--stop-timeout=30", p.stdout)
+            keeper = p.stdout.split("ContainerName=check-keeper", 1)[-1]
+            self.assertIn("Restart=no", keeper)
+            self.assertNotIn("Restart=always", keeper)
             self.assertNotIn("Entrypoint=", p.stdout)
             self.assertNotIn("example-secret", p.stdout + p.stderr)
             self.assertIn("PodmanArgs=--add-host=n1.clickduet.invalid:127.0.0.1", p.stdout)
@@ -259,7 +271,7 @@ class Recovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             st = {"name": "test", "node": 1, "role": "follow", "epoch": 4, "runtime": "docker"}
             Path(d, "state.json").write_text(json.dumps(st))
-            args = argparse.Namespace(name="test", conf=d, wipe=True)
+            args = argparse.Namespace(name="test", conf=d, wipe=True, yes=True, new_volume=None)
             def peer(st):
                 return {"role": "lead", "epoch": 3, "node": 2}, None
             def unexpected(*a, **kw):
@@ -338,7 +350,8 @@ class FirstStart(unittest.TestCase):
             unrelated = folder / "keep"
             unrelated.write_text("user notes")
             st = dict(name="check", node=2, epoch=1, role="follow", conf=str(folder))
-            args = argparse.Namespace(name="check", dry_run=False, start_timeout=3, conf=str(folder))
+            args = argparse.Namespace(name="check", dry_run=False, start_timeout=3, conf=str(folder),
+                                      alone=False, peer_fenced=None, inspect_follow=False)
             with mock.patch.dict(up.__globals__, new_state=lambda args: (st, "example"),
                                  write_configs=mock.Mock(), cpu_check=mock.Mock(), ensure_network=mock.Mock(),
                                  start_server=mock.Mock(), peer_facts=mock.Mock(return_value=(None, "timeout")),

@@ -1,5 +1,9 @@
 # Measured scenarios
 
+> **Historical test output.** Command lines and boot settings in these logs
+> refer to the versions listed below. Use the current [recovery guide](recovery.md)
+> for fencing, confirmation, restarts and rejoining.
+
 `test/scenarios.sh` starts two nodes with the real `clickduet up`, breaks
 them, and prints what it measured. `test/probes/keeper-learner.sh` does the
 same for two bare Keepers. This page describes each scenario and puts the
@@ -275,7 +279,16 @@ volumes are removed; `rejoin --wipe`.
 ### s14 planned change of roles
 
 `promote` on the follow while the lead answers is refused. Then `down` on the
-lead, `promote` on the follow, `rejoin` on the old lead.
+lead, `promote` on the follow, `rejoin` on the old lead. The current
+scenario also stops the follow after shutting down the lead, verifies an
+inspection-only restart, checks both roles and verifies the retained
+Keeper backup. Two runs with 100,000 rows measured 129,261 ms (Docker
+on macOS, arm64) and 128,307 ms (rootless Podman on Rocky Linux, x86-64)
+from stopping the lead through confirmation and promotion. These times
+exclude human review. Both runs retained all 100,000 rows and passed
+`verify` after rejoin.
+
+The historical measurements below used a continuously running follow.
 
 | | Run 1 | Run 2 |
 |---|---|---|

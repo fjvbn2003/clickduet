@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
-[한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Network partition lab](https://github.com/fjvbn2003/duet-lab) · [Two-VM trial](test/results/operations.md)
+[한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Network partition lab](https://github.com/fjvbn2003/duet-lab) · [Two-VM trial](test/results/operations.md) · [Two manual recovery drills](test/results/manual-recovery.md)
 
-[Replay the outage](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse) · [Compare 12 tools](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md)
+[Replay the outage](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse) · [Restore drill](https://fjvbn2003.github.io/duet-lab/recovery.html?engine=clickhouse) · [Compare 12 tools](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md)
 
 **Keep a second copy of ClickHouse tables on another server.** Each
 host runs ClickHouse and Keeper in Podman or Docker. One Keeper votes,
@@ -15,14 +15,15 @@ and recover inserts left on a returning server.
 >
 > - clickduet does **not** fail over by itself. When the server that holds
 >   the voting Keeper (the *lead*) is lost, the other one (the *follow*) keeps
->   answering `SELECT` and refuses `INSERT` until a person runs
->   `clickduet promote` on it. Two nodes cannot tell a dead peer from a cut
->   cable, and this tool does not pretend otherwise.
-> - A promote **can lose inserts** the old lead acknowledged in its last
->   moments, and the promoted node cannot know whether it did.
-> - **Split brain is possible**: promote during a link cut, or let the old
->   lead restart by itself after a promote, and both servers accept writes.
->   `status` shows it, `rejoin` and `salvage` repair it; nothing prevents it.
+>   answering `SELECT` and refuses `INSERT` until an operator confirms
+>   [manual recovery](docs/recovery.md).
+> - A promotion can lose acknowledged inserts. Keep independent client
+>   records to identify missing writes.
+> - **Both sides can accept divergent writes** if the old voter is started
+>   outside the guard or its fence is removed. Pause application traffic,
+>   preserve both histories and inspect `rejoin` and `salvage` before repair.
+>
+
 > - The original benchmarks used two containers per site on one machine.
 >   We also tested published ports, distributed DDL and systemd restarts
 >   across two Linux guests. See [test coverage](#deployment-checks).
@@ -83,7 +84,7 @@ tool: copy that one file to both servers and put it on the `PATH`.
 
 ```sh
 # once, on one server; copy the file to the other
-umask 077; clickduet secret > pair.secret
+(umask 077; set -C; clickduet secret > pair.secret)
 
 # server 1 (192.0.2.11)
 clickduet up --node-id 1 --role lead   --advertise 192.0.2.11 --peer 192.0.2.12 --secret-file pair.secret
@@ -131,18 +132,49 @@ To try a partition on a disposable pair, run
 | `check [--json] [--max-lag-seconds N]` | Read-only replication checks. Also accepts `--prometheus`. |
 | `status` | Roles, epochs, Keeper membership, read-only tables, queues, and one quorum insert timed end to end. Exit 0 healthy, 1 degraded. |
 | `verify` | Compare the replicated tables of both nodes. Exit 0 identical, 1 different, 2 cannot compare. `--json`. |
-| `promote --accept-data-loss` | On the follow, when the lead is lost: make this node the lead. |
-| `rejoin` | On the old lead when it is back (or on a follow that lost its disks, with `--wipe`): follow the peer. Unknown parts are set aside, never deleted. |
+| `promote --plan` | Review [the candidate and confirmation procedure](docs/recovery.md) after fencing the old lead. |
+| `rejoin [--wipe]` | Preview making this node follow the peer. Confirm with `--yes`. A rebuild with `--wipe` retains the previous server data and seeds replicated tables on fresh storage. |
 | `salvage` | Count the rows in the set-aside parts that the tables do not have. `--apply` inserts them. |
 | `join` | On a follow: create the peer's replicated tables here. |
 | `guard` | Exit 1 if this lead was superseded. For a systemd unit's `ExecStartPre`. |
 | `bundle`, `load` | Carry the image and the program to an offline host in one checksummed file. |
-| `quadlet [--strict-boot]` | Generate Podman units. The strict option blocks voter startup while the peer cannot be queried. |
+| `quadlet` | Generate Podman units. Voter startup requires a peer response. |
 | `down` | Remove this node's containers. Data and config stay. |
 | `client`, `keeper` | `clickhouse-client` on this node; a Keeper four-letter command. |
 | `secret`, `version` | A new shared secret; versions for a bug report. |
 
+### Operator-confirmed promotion
+
+A disconnected follow stays in that role. Pause application writes. Use
+independent power or management controls to prevent the old writer from
+serving clients or restarting. Record its identity and the evidence. The
+record ID documents your decision. This tool cannot enforce an external fence.
+
+Run the following on the follow. **Stop after the first command.** Review
+the candidate (server and Keeper container IDs and start times, epoch and Keeper log positions), backups and client acknowledgements.
+If the loss is unacceptable, leave writes paused.
+
+```sh
+bin/clickduet promote --plan
+```
+
+Confirm once within five minutes on the same host, as the same user and
+with the same options. Enter the displayed code and a non-secret incident
+or change reference on separate lines.
+
+```sh
+read -r CODE
+read -r RECORD
+bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+```
+
+Follow the [recovery and upgrade procedure](docs/recovery.md) to rejoin
+the old node. Compare both copies and reconcile client acknowledgements
+before routing writes.
+
 ## What happens when
+
+The timings below describe earlier releases. Use the current [recovery procedure](docs/recovery.md) for commands.
 
 Measured with ClickHouse 26.8.61.11; medians where a scenario was repeated.
 The complete table, with both runs, is in
@@ -153,12 +185,12 @@ The complete table, with both runs, is in
 | Both nodes up | Both accept reads and writes. | `status` quorum insert: median 47 / 55 ms from the lead, 54 / 49 ms from the follow (s01) |
 | The follow is killed | The lead keeps accepting writes: 80 of 80 INSERTs. The follow catches up by itself when it is back. | caught up 5.5 / 3.6 s after its containers started (s03) |
 | The follow was away while the lead wrote and merged 1000000 rows | It fetches the merged part. | all rows 5.6 / 5.6 s after its containers started (s11) |
-| The follow lost its disks | `rejoin --wipe` refills it. | 2000000 rows (15.62 MiB): 4.9 / 5.2 s (s12) |
+| The follow lost its disks | `rejoin --wipe --yes` fills fresh storage. | 2000000 rows (15.62 MiB): 4.9 / 5.2 s (s12) |
 | The lead's containers are killed | The follow's INSERTs fail, `SELECT` keeps working. No failover. | first error after 5.2 / 5.1 s, all tables read-only after 5.3 / 5.2 s (medians of 5; s04) |
 | The link is cut | The lead keeps accepting writes. The follow turns read-only, later than above. | read-only after 17.9 to 30.1 s, median 29.9 / 29.9 s; writable 0.4 / 1.1 s after the link is back (s05) |
 | `promote` on the follow | The follow becomes the lead and accepts writes. | 25.3 / 25.7 s from command to exit 0 (medians of 3; s06) |
 | ... what was lost | Acknowledged single-row INSERTs not on the promoted node right after the promote. | 0, 0, 0 of 184, 178, 180 / 0, 0, 3 of 180, 180, 179 (s06) |
-| The old lead's machine boots | **It accepts writes again**; the promoted Keeper is not disturbed. | first INSERT accepted 5.5 to 5.7 s after its containers started (s06, s15) |
+| An operator bypasses the guard and starts the old lead | **It accepts writes again**; the promoted Keeper is not disturbed. | first INSERT accepted 5.5 to 5.7 s after its containers started (s06, s15) |
 | `rejoin` on the old lead, then `salvage --apply` | It follows the promoted node. Its unknown parts are set aside; the rows the pair lacked are inserted. | `rejoin` 15.6 to 29.8 s, median 16.4 / 29.4 s; afterwards 0 acknowledged rows missing, 0 duplicates, in all 6 passes (s08, s09) |
 | The old lead comes back 150 s after the promote | `rejoin` works as above; the promoted Keeper is still offering it its place. | `rejoin` 18.6 / 18.8 s, the 50 rows written meanwhile are on it (s20) |
 | Split brain (promote during a link cut; both sides take 50 rows) | `status` says `BOTH NODES SAY LEAD` on both. `rejoin` on the lower epoch, `salvage --apply`. | 150 rows on both nodes, 0 duplicates, also when the old lead had merged its rows with older ones (s10) |
@@ -195,17 +227,20 @@ Raw output: [test/results/](test/results/).
 
 - No automatic failover, by design. A person runs `promote`.
 - While the lead is lost and nobody has promoted, the follow is read-only.
-- A promote can lose acknowledged inserts. `insert_quorum = 2` on the
-  inserts that must not be lost closes that window and makes them fail
-  whenever the other node is down (s17).
-- Nothing fences a superseded lead. If its machine boots, the runtime
-  restarts its containers and it accepts writes again within seconds (s06).
-  Start nodes with `clickduet up`, which asks the peer first, and keep
-  applications away from the old lead until `rejoin` has run.
+- A promotion can lose acknowledged inserts. `insert_quorum = 2` waits for
+  both replicas. Even after a timeout, a row may remain locally (s17).
+  Reconcile unique request IDs before retrying.
+- New standalone containers stay stopped after reboot. Existing services
+  retain their previous settings. `clickduet up` and new Quadlets check
+  the peer before starting a voting Keeper. Maintain independent fencing
+  and application isolation throughout a recovery.
+
 - `salvage` compares whole rows. Identical rows count once, and a row the
   pair has changed since is inserted again in its old form.
-- A planned change of roles (`down`, `promote`, `rejoin`) stops writes for
-  about 55 s (s14).
+- Budget a write outage for manual recovery. In a 100,000-row drill with
+  a [supervisor handoff](docs/recovery.md#moving-from-quadlet-to-manual-recovery),
+  it took about 129 seconds from stopping the lead to completing promotion.
+  Allow additional time for review, rejoin and verification.
 - The Raft port has no authentication. Firewall it to the peer
   ([SECURITY.md](SECURITY.md)).
 - One shard, two replicas. No TLS between the nodes in 0.1.0.

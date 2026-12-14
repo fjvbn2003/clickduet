@@ -1,5 +1,7 @@
 # Operating clickduet
 
+[Operator approval and recovery](recovery.md)
+
 [Rolling reboot on two guests](../test/results/operations.md#rolling-reboot) · [Observations](../test/results/rolling-reboot.json)
 
 [한국어](operations.ko.md) · [Quick start](../README.md#quick-start) · [Security](../SECURITY.md)
@@ -47,8 +49,8 @@ With [Duet Lab](https://github.com/fjvbn2003/duet-lab) checked out alongside thi
 The CLI locks local lifecycle operations by OS account and container name. Independent hosts or other accounts can still issue competing commands. Coordinate across sites before acting. Retain independent backups and record both nodes' roles and the last application writes you can confirm.
 
 1. Confirm who serves writes. Compare both epochs and inspect Keeper membership. Stop application writes and isolate any stale voter before rejoining it. Preserve the server and Keeper volumes, configuration and detached parts.
-2. For an unreachable lead, investigate both servers through an independent channel. On the follow, `promote` without acceptance reports the risk. It cannot tell how much the old lead acknowledged. Fence the old host before accepting data loss.
-3. After a reviewed `rejoin` on the returning host, inspect `salvage` before considering `--apply`. Inspection uses a scratch table. Only insert-only workloads with the right duplicate semantics are suitable. Review mutations, deletes, legitimate duplicate rows and schema changes manually.
+2. For an unreachable lead, investigate both servers through an independent channel. On the follow, review `promote --plan` and the [approval procedure](recovery.md). It cannot tell how much the old lead acknowledged. Fence the old host before accepting data loss.
+3. After reviewing `rejoin` and confirming with `rejoin --yes` on the returning host, inspect `salvage` before considering `--apply`. Inspection uses a scratch table. Only insert-only workloads with the right duplicate semantics are suitable. Review mutations, deletes, legitimate duplicate rows and schema changes manually.
 4. Confirm the same epoch, drained queues and matching replicated tables. Repeat from both nodes.
 
 ```sh
@@ -63,7 +65,7 @@ Each server must recognize its own [distributed DDL tasks](https://github.com/Cl
 
 Before upgrading an existing pair, pause writers and DDL, inspect `system.distributed_ddl_queue`, and resolve unfinished tasks. Back up both volumes and both configuration directories. Recreate containers using the saved configuration and volumes (`down`, then `up` for directly managed nodes). Restart one host at a time, confirm health between hosts, then test DDL on a scratch database. Inspect actual schemas before retrying a timed-out DDL.
 
-For a Podman node set up with `up`, write units with `quadlet --strict-boot` to refuse voter startup if its peer cannot be queried. Stop directly managed containers before handing control to systemd. Use one supervisor per node. After role or epoch changes regenerate both units and reload systemd. An ordinary runtime restart can bypass the guard.
+For a Podman node set up with `up`, the generated `quadlet` units require the existing voter to check the peer before starting. Stop directly managed containers before handing control to systemd. Use one supervisor per node. After role or epoch changes regenerate both units and reload systemd. An ordinary runtime restart can bypass the guard.
 
 ## Rehearse first
 

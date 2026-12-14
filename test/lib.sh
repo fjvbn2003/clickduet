@@ -75,7 +75,7 @@ median() { printf '%s\n' "$@" | sort -n | awk '{ a[NR] = $1 } END { if (NR) prin
 
 rig_down() {
   ct_rm 5 ${RIG}-a ${RIG}-b ${RIG}-a-keeper ${RIG}-b-keeper
-  $CT volume rm ${RIG}-a-data ${RIG}-b-data ${RIG}-a-keeper-data ${RIG}-b-keeper-data >/dev/null 2>&1
+  $CT volume rm ${RIG}-a-data ${RIG}-b-data ${RIG}-b-reseed ${RIG}-a-keeper-data ${RIG}-b-keeper-data >/dev/null 2>&1
   $CT network rm ${RIG}-link ${RIG}-lan-a ${RIG}-lan-b >/dev/null 2>&1
   rm -rf "$WORK/conf-a" "$WORK/conf-b"
   return 0
@@ -86,13 +86,17 @@ link_arg() { # podman and docker spell "this network, this address" differently
 }
 
 node_opts() { # the options that describe node a|b on the rig
-  local n=$1 id kport ip kip peer pip pkip
+  local n=$1 id kport ip kip peer pip pkip lan
+  lan="${RIG}-lan-$n"
+  # Only the inter-node wire is disconnected. Keep the loopback Keeper
+  # probe on the node's own LAN when Docker recomputes the default route.
+  if [ "$CT" = docker ] && [ "$GATEWAY_PRIORITY" = 1 ]; then lan="name=$lan,gw-priority=1"; fi
   if [ "$n" = a ]; then id=1 kport=$KA ip=$IP_A kip=$KIP_A peer=b pip=$IP_B pkip=$KIP_B
   else id=2 kport=$KB ip=$IP_B kip=$KIP_B peer=a pip=$IP_A pkip=$KIP_A; fi
   # The peer's names are fixed addresses (--add-host), as they would be between two real servers:
   # a peer that is down then fails to connect; it does not fail to resolve.
   echo "--name ${RIG}-$n --node-id $id --advertise ${RIG}-$n --advertise-keeper ${RIG}-$n-keeper --peer ${RIG}-$peer --peer-keeper ${RIG}-$peer-keeper" \
-       "--secret-file $WORK/secret --conf $WORK/conf-$n --network ${RIG}-lan-$n --publish 127.0.0.1::9000 --keeper-port $kport --raft-bind none" \
+       "--secret-file $WORK/secret --conf $WORK/conf-$n --network $lan --publish 127.0.0.1::9000 --keeper-port $kport --raft-bind none" \
        "--run-arg=--add-host=${RIG}-$peer:$pip --run-arg=--add-host=${RIG}-$peer-keeper:$pkip" \
        "--server-run-arg=$(link_arg "$ip") --keeper-run-arg=$(link_arg "$kip") --low-memory $UP_EXTRA"
 }
@@ -140,9 +144,19 @@ net_create() {
   if [ "$CT" = docker ]; then $CT network create "$@" >/dev/null; else $CT network create --opt isolate=true "$@" >/dev/null; fi
 }
 
+GATEWAY_PRIORITY=0
+
 rig_up() {
   rig_down; mkdir -p "$WORK"
-  net_create --subnet $LINK_SUBNET ${RIG}-link || return 1
+  if [ "$CT" = docker ]; then
+    # gw-priority was added in Engine API 1.48.
+    if $CT version --format '{{.Server.APIVersion}}' | awk -F. '$1>1 || ($1==1 && $2>=48) { ok=1 } END { exit !ok }'; then
+      GATEWAY_PRIORITY=1
+    fi
+    net_create --internal --subnet $LINK_SUBNET ${RIG}-link || return 1
+  else
+    net_create --subnet $LINK_SUBNET ${RIG}-link || return 1
+  fi
   net_create ${RIG}-lan-a || return 1
   net_create ${RIG}-lan-b || return 1
   [ -s "$WORK/secret" ] || (umask 077; $M secret > "$WORK/secret")
@@ -155,7 +169,7 @@ rig_up() {
 linkcut() { $CT network disconnect ${RIG}-link ${RIG}-b; $CT network disconnect ${RIG}-link ${RIG}-b-keeper; }
 linkheal() { $CT network connect --ip $IP_B ${RIG}-link ${RIG}-b; $CT network connect --ip $KIP_B ${RIG}-link ${RIG}-b-keeper; }
 
-# kill_node NODE: power loss. start_node NODE: the containers come back as the runtime's restart would bring them.
+# kill_node simulates power loss. start_node deliberately bypasses the normal boot guard.
 kill_node() { $CT kill "${RIG}-$1" "${RIG}-$1-keeper" >/dev/null 2>&1; }
 start_node() { $CT start "${RIG}-$1-keeper" "${RIG}-$1" >/dev/null 2>&1; }
 

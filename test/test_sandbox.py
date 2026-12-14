@@ -171,6 +171,18 @@ exit "$rc"
         target = self.root / ".config/containers/systemd" / (directory.name + "-b.container")
         return directory, target
 
+    def test_keeper_stops_before_the_server_it_can_reactivate(self):
+        directory, target = self.install_unit()
+        keeper = target.with_name(target.stem + "-keeper.container")
+        source = directory / "quadlet" / keeper.name
+        source.write_text("[Container]\n")
+        source.with_suffix(".link").write_text(str(keeper))
+        keeper.symlink_to(source)
+        result = self.call("make", "clean", RUN=directory.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.log.read_text()
+        self.assertLess(log.index(f"stop {keeper.stem}.service"), log.index(f"stop {target.stem}.service"))
+
     def test_interrupted_quadlet_is_removed_before_runtime_cleanup(self):
         directory, target = self.install_unit()
         self.assertTrue(target.is_symlink())
@@ -194,6 +206,20 @@ exit "$rc"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(os.path.lexists(target))
         self.assertNotIn("manager --user reset-failed", self.log.read_text())
+        self.preserved()
+
+    def test_inactive_unit_does_not_have_a_failure_to_reset(self):
+        directory, target = self.install_unit()
+        manager = self.root / "systemctl"
+        manager.write_text(
+            '#!/bin/sh\necho "manager $*" >> "$LOG"\n'
+            'case "$2" in is-failed|reset-failed) exit 1;; esac\n'
+        )
+        result = self.call("make", "clean", RUN=directory.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.lexists(target))
+        self.assertIn(f"manager --user is-failed {target.stem}.service", self.log.read_text())
+        self.assertNotIn("reset-failed", self.log.read_text())
         self.preserved()
 
     def test_existing_unit_is_never_replaced_or_stopped(self):
