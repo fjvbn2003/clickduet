@@ -4,7 +4,7 @@
 
 [한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Network partition lab](https://github.com/fjvbn2003/duet-lab) · [Two-VM trial](test/results/operations.md)
 
-[Replay the outage](https://fjvbn2003.github.io/duet-lab/) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md)
+[Replay the outage](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse) · [Compare 12 tools](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md)
 
 **Keep a second copy of ClickHouse tables on another server.** Each
 host runs ClickHouse and Keeper in Podman or Docker. One Keeper votes,

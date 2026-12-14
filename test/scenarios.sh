@@ -29,7 +29,7 @@ header() {
 }
 
 # qf: like q, and an INSERT gives up at the first Keeper error instead of retrying (the server default is 20 retries)
-qf() { local n=$1; shift; $CT exec "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 --insert_keeper_max_retries 0 "$@" </dev/null; }
+qf() { local n=$1; shift; $CT exec "${RIG}-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 --insert_keeper_max_retries 0 "$@" </dev/null; }
 
 schema() {
   q a -q "create database if not exists app on cluster duet" >/dev/null 2>&1
@@ -87,7 +87,7 @@ sys.exit(0 if r["healthy"] and all(r["nodes"].values()) and not r["reasons"]
   [ -n "$anchor" ] && [ "$anchor" = "$(q a -q 'select count() from clickduet.canary')" ] && ok "check did not write a canary" || bad "check changed the canary"
   check "verify says IDENTICAL" Ma verify --wait 30
   echo "  $(Ma verify)"
-  echo "  memory after s01: $($CT stats --no-stream --format '{{.Name}} {{.MemUsage}}' cd-a cd-a-keeper cd-b cd-b-keeper | sed 's: / [^ ]*::' | tr '\n' ' ')"
+  echo "  memory after s01: $($CT stats --no-stream --format '{{.Name}} {{.MemUsage}}' ${RIG}-a ${RIG}-a-keeper ${RIG}-b ${RIG}-b-keeper | sed 's: / [^ ]*::' | tr '\n' ' ')"
 }
 
 s13() { echo "== s13 insert deduplication"
@@ -138,9 +138,9 @@ s03() { echo "== s03 the follow is killed while the lead takes INSERTs"
   [ $rc = 0 ] && ok "the follow had caught up $t ms after its containers were started again" || bad "the follow did not catch up"
   if [ "$t" -gt 20000 ]; then   # say where the time went
     echo "  that is slow. The follow's server about its Keeper since the start:"
-    $CT logs --tail 400 cd-b 2>&1 | grep -iE 'keeper|zookeeper' | grep -iE 'error|cannot|timeout|refused|resolve|expired|initializ' | tail -5 | cut -c1-230 | sed 's/^/         /'
+    $CT logs --tail 400 ${RIG}-b 2>&1 | grep -iE 'keeper|zookeeper' | grep -iE 'error|cannot|timeout|refused|resolve|expired|initializ' | tail -5 | cut -c1-230 | sed 's/^/         /'
     echo "  the lead's Keeper about its learner:"
-    $CT logs --tail 400 cd-a-keeper 2>&1 | grep -iE 'peer 2|server 2|reconnect|refused|unreachable|timed out|no route' | tail -5 | cut -c1-230 | sed 's/^/         /'
+    $CT logs --tail 400 ${RIG}-a-keeper 2>&1 | grep -iE 'peer 2|server 2|reconnect|refused|unreachable|timed out|no route' | tail -5 | cut -c1-230 | sed 's/^/         /'
   fi
   [ "$(have b "$f")" = "$n" ] && ok "all $n acknowledged rows are on the follow" || bad "rows on the follow: $(have b "$f") of $n"
   check "verify says IDENTICAL" Ma verify --wait 30
@@ -229,7 +229,7 @@ failover() { # s06 to s09 in one pass
   start_node a
   if t=$(accepts a $((6950000 + rep)) 60); then stale=1; echo "  run $rep s08: the old lead came back by itself and accepted an INSERT $t ms later (nothing fences it)"; else echo "  run $rep s08: the old lead came back and accepted no INSERT within 60 s"; fi
   sleep 5
-  running cd-a-keeper && running cd-b-keeper && ok "run $rep s08: both Keepers still run with the old lead back (Raft ports $(epoch_of a | awk '{print 9234 + ($1 - 1) % 2}') and $(epoch_of b | awk '{print 9234 + ($1 - 1) % 2}'))" || bad "run $rep s08: a Keeper stopped"
+  running ${RIG}-a-keeper && running ${RIG}-b-keeper && ok "run $rep s08: both Keepers still run with the old lead back (Raft ports $(epoch_of a | awk '{print 9234 + ($1 - 1) % 2}') and $(epoch_of b | awk '{print 9234 + ($1 - 1) % 2}'))" || bad "run $rep s08: a Keeper stopped"
   t0=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?; t=$(( $(ms) - t0 )); REJOIN_MS="$REJOIN_MS $t"
   [ $rc = 0 ] && ok "run $rep s08: rejoin on the old lead: exit 0 after $t ms" || { bad "run $rep s08: rejoin exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; }
   echo "$out" | grep -E 'Keeper joined|force_restore' | sed 's/^ */         /'
@@ -268,11 +268,11 @@ splitbrain() { # splitbrain merge|nomerge
   waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
   out=$(Mb promote --accept-data-loss 2>&1); rc=$?
   [ $rc = 0 ] && ok "the follow cannot tell a cut link from a dead lead: promote went through without --force" || { bad "promote during the cut: $(echo "$out" | tail -2 | tr '\n' ' ')"; linkheal; return; }
-  $CT network disconnect cd-link cd-b-keeper >/dev/null 2>&1   # promote made a new Keeper container; on the rig that put it back on the link
+  $CT network disconnect ${RIG}-link ${RIG}-b-keeper >/dev/null 2>&1   # promote made a new Keeper container; on the rig that put it back on the link
   q b -q "insert into app.w select number + 2001, 'b' from numbers(50)"
   [ "$(q a -q "select count() from app.w where src = 'a'")/$(q b -q "select count() from app.w where src = 'b'")" = 50/50 ] && ok "split brain: both nodes accepted 50 rows the other does not have" || bad "split brain writes"
   linkheal; sleep 15
-  running cd-a-keeper && running cd-b-keeper && running cd-a && running cd-b && ok "15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)" || bad "a container stopped after the link came back"
+  running ${RIG}-a-keeper && running ${RIG}-b-keeper && running ${RIG}-a && running ${RIG}-b && ok "15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)" || bad "a container stopped after the link came back"
   out=$(Ma status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the old lead says BOTH NODES SAY LEAD (exit 1)" || bad "status on the old lead (exit $rc): $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
   out=$(Mb status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the promoted node says the same" || bad "status on the promoted node (exit $rc): $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
   local degraded check_rc
@@ -323,7 +323,7 @@ s12() { echo "== s12 the follow loses its disks and comes back empty"
   local t0 out rc
   fresh || return
   q a -q "insert into app.t select number, toString(number) from numbers(2000000)"; synced 60
-  Mb down >/dev/null; $CT volume rm -f cd-b-data cd-b-keeper-data >/dev/null 2>&1
+  Mb down >/dev/null; $CT volume rm ${RIG}-b-data ${RIG}-b-keeper-data >/dev/null 2>&1
   t0=$(ms); out=$(Mb rejoin --wipe --wait "$REJOIN_WAIT" 2>&1); rc=$?
   [ $rc = 0 ] && ok "rejoin --wipe on the empty follow: exit 0 after $(( $(ms) - t0 )) ms" || bad "rejoin --wipe exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-400)"
   echo "$out" | grep -E 'Keeper joined' | sed 's/^ */         /'
@@ -419,7 +419,9 @@ s17() { echo "== s17 insert_quorum = 2"
 }
 
 s19() { echo "== s19 bundle and load (offline hosts); Quadlet unit text"
-  local b="$WORK/bundle.tar" t0 out rc id0 id1
+  local b="$WORK/bundle.tar" t0 out rc id0 id1 offline
+  offline=$(sandbox_image) || { bad "cannot create test image tag"; return; }
+  local IMG=$offline
   rig_down; mkdir -p "$WORK"; rm -f "$b" "$WORK/bad.tar" "$WORK/clickduet.from-bundle"
   t0=$(ms); out=$($M bundle --runtime "$CT" --image "$IMG" --out "$b" 2>&1); rc=$?
   [ $rc = 0 ] && ok "bundle wrote $(wc -c < "$b" | tr -d ' ') bytes in $(( $(ms) - t0 )) ms" || { bad "bundle: $out"; return; }
@@ -427,13 +429,8 @@ s19() { echo "== s19 bundle and load (offline hosts); Quadlet unit text"
   cp "$b" "$WORK/bad.tar"; dd if=/dev/zero of="$WORK/bad.tar" bs=1048576 seek=64 count=1 conv=notrunc 2>/dev/null
   out=$($M load --runtime "$CT" "$WORK/bad.tar" 2>&1); [ $? != 0 ] && echo "$out" | grep -q 'checksum mismatch' && ok "load refuses a bundle with 1 MiB overwritten (checksum mismatch)" || bad "load accepted a damaged bundle: $out"
   id0=$($CT image inspect --format '{{.Id}}' "$IMG")
-  if [ "${CLICKDUET_TEST_OFFLINE:-0}" = 1 ]; then
-    if [ -n "$($CT ps -aq --filter "ancestor=$IMG")" ]; then note "offline part skipped: a container still uses the image"
-    else
-      $CT rmi "$IMG" >/dev/null 2>&1
-      $CT image inspect "$IMG" >/dev/null 2>&1 && bad "the image is still there after rmi" || ok "the image was removed from the local store"
-    fi
-  fi
+  $CT image rm "$IMG" >/dev/null || { bad "cannot remove the test tag"; return; }
+  if $CT image inspect "$IMG" >/dev/null 2>&1; then bad "test tag remains"; return; fi
   t0=$(ms); out=$($M load --runtime "$CT" "$b" --tool-out "$WORK/clickduet.from-bundle" 2>&1); rc=$?
   id1=$($CT image inspect --format '{{.Id}}' "$IMG" 2>/dev/null)
   [ $rc = 0 ] && [ "$id0" = "$id1" ] && ok "load: exit 0 after $(( $(ms) - t0 )) ms, the image id is the one that was bundled" || bad "load: exit $rc, id $id1, wanted $id0: $out"
@@ -441,7 +438,7 @@ s19() { echo "== s19 bundle and load (offline hosts); Quadlet unit text"
   [ "$($CT run --rm --network none --entrypoint /usr/bin/clickhouse "$IMG" local -q 'select 1' 2>/dev/null)" = 1 ] && ok "a container from the loaded image runs with no network" || bad "loaded image does not run"
   rm -f "$b" "$WORK/bad.tar" "$WORK/clickduet.from-bundle"
   [ -s "$WORK/secret" ] || (umask 077; $M secret > "$WORK/secret")
-  out=$($M quadlet --name cd-q --conf "$WORK/conf-q" --node-id 1 --role lead --advertise server-1 --peer server-2 --secret-file "$WORK/secret" --dry-run 2>&1)
+  out=$($M quadlet --name ${RIG}-q --conf "$WORK/conf-q" --node-id 1 --role lead --advertise server-1 --peer server-2 --secret-file "$WORK/secret" --dry-run 2>&1)
   echo "$out" | grep -q '^ExecStartPre=.* guard ' && [ "$(echo "$out" | grep -c '^\[Container\]')" = 2 ] && ok "quadlet --dry-run prints two units, the Keeper one with the guard (text only: NOT run under systemd)" || bad "quadlet --dry-run: $(echo "$out" | head -3)"
 }
 

@@ -15,34 +15,29 @@ systemctl --user is-active --quiet default.target || fail "requires a running us
 # Follow the same per-user location as the CLI, also supported by Podman 5.
 units="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
 [[ "$units" = /* ]] || fail "use an absolute user config directory"
-nodes=(cd-a cd-a-keeper cd-b cd-b-keeper)
-# Guard the shared rig's reserved names, including the helpers its rig_down removes.
-for item in cd-a cd-a-keeper cd-b cd-b-keeper; do
+nodes=("${RIG}-a" "${RIG}-a-keeper" "${RIG}-b" "${RIG}-b-keeper")
+# Refuse a collision before writing any systemd units.
+for item in ${RIG}-a ${RIG}-a-keeper ${RIG}-b ${RIG}-b-keeper; do
   if podman container exists "$item"; then fail "$item already exists"; fi
 done
-for item in cd-a-data cd-a-keeper-data cd-b-data cd-b-keeper-data; do
+for item in ${RIG}-a-data ${RIG}-a-keeper-data ${RIG}-b-data ${RIG}-b-keeper-data; do
   if podman volume exists "$item"; then fail "volume $item already exists"; fi
 done
-for item in cd-lan-a cd-lan-b cd-link; do
+for item in ${RIG}-lan-a ${RIG}-lan-b ${RIG}-link; do
   if podman network exists "$item"; then fail "network $item already exists"; fi
 done
 for item in "${nodes[@]}"; do
   [ ! -e "$units/$item.container" ] && [ ! -L "$units/$item.container" ] || fail "$item.container already exists"
   if systemctl --user cat "$item.service" >/dev/null 2>&1; then fail "$item.service already exists"; fi
 done
-WORK=$(mktemp -d) || exit 1
-export CLICKDUET_TEST_DIR=$WORK
 mkdir -p "$units" || exit 1
 
 cleanup() {
-  local item
-  for item in "${nodes[@]}"; do
-    systemctl --user stop "$item.service" >/dev/null 2>&1
-    rm -f "$units/$item.container"
-  done
-  systemctl --user daemon-reload
+  local result=$?
+  python3 test/sandbox.py detach "$WORK" "$$" || exit 1
   rig_down
-  rm -rf "${WORK:?}"
+  finish_sandbox || result=1
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -51,29 +46,29 @@ rig_up || fail "initial setup"
 move_node() {
   local cmd=$1 name=$2 container
   echo "Starting $name with systemd"
-  "$cmd" down && "$cmd" quadlet --out "$units" --strict-boot || return 1
-  systemctl --user daemon-reload || return 1
+  "$cmd" down && "$cmd" quadlet --out "$WORK/quadlet" --strict-boot || return 1
+  python3 test/sandbox.py link "$WORK" "$$" "$name" "$name-keeper" || return 1
   systemctl --user start "$name.service" "$name-keeper.service" || return 1
-  podman network inspect cd-link >/dev/null || return 1
+  podman network inspect ${RIG}-link >/dev/null || return 1
   for container in "$name" "$name-keeper"; do
-    podman inspect -f '{{json .NetworkSettings.Networks}}' "$container" | grep '"cd-link"' >/dev/null || return 1
+    podman inspect -f '{{json .NetworkSettings.Networks}}' "$container" | grep -F "\"${RIG}-link\"" >/dev/null || return 1
   done
   wait_healthy
 }
-move_node Mb cd-b && move_node Ma cd-a || fail "move to Quadlet"
-for node in cd-b cd-a; do
+move_node Mb ${RIG}-b && move_node Ma ${RIG}-a || fail "move to Quadlet"
+for node in ${RIG}-b ${RIG}-a; do
   systemctl --user restart "$node.service" "$node-keeper.service" && wait_healthy || fail "restart $node"
 done
 # A directly managed start must not race the unit. Stop both nodes via systemd only.
-systemctl --user stop cd-b-keeper.service cd-b.service cd-a-keeper.service || fail "stop peer"
+systemctl --user stop ${RIG}-b-keeper.service ${RIG}-b.service ${RIG}-a-keeper.service || fail "stop peer"
 if Ma guard --strict-boot >"$WORK/guard.log" 2>&1 || ! grep -q 'NOT started' "$WORK/guard.log"; then
   fail "guard did not identify the unavailable peer"
 fi
-if systemctl --user start cd-a-keeper.service >"$WORK/start.log" 2>&1; then fail "strict boot allowed an isolated lead"; fi
+if systemctl --user start ${RIG}-a-keeper.service >"$WORK/start.log" 2>&1; then fail "strict boot allowed an isolated lead"; fi
 echo "Strict boot blocked the isolated voter as expected"
-systemctl --user stop cd-a-keeper.service
-systemctl --user reset-failed cd-a-keeper.service 2>/dev/null || true
-systemctl --user start cd-b.service cd-b-keeper.service cd-a-keeper.service && wait_healthy || fail "recovery"
+systemctl --user stop ${RIG}-a-keeper.service
+systemctl --user reset-failed ${RIG}-a-keeper.service 2>/dev/null || true
+systemctl --user start ${RIG}-b.service ${RIG}-b-keeper.service ${RIG}-a-keeper.service && wait_healthy || fail "recovery"
 q a -q "CREATE DATABASE quadlet_test ON CLUSTER duet" || fail "distributed DDL"
 [ "$(q b -q "EXISTS DATABASE quadlet_test")" = 1 ] || fail "DDL absent on B"
 q a -q "CREATE TABLE quadlet_test.events ON CLUSTER duet (id UInt64) ENGINE = ReplicatedMergeTree ORDER BY id" || fail "create table"

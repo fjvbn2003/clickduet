@@ -14,7 +14,34 @@ LINK_SUBNET=10.97.0.0/24
 IP_A=10.97.0.11;  IP_B=10.97.0.12       # servers on the link
 KIP_A=10.97.0.21; KIP_B=10.97.0.22      # Keepers on the link
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-WORK=${CLICKDUET_TEST_DIR:-$ROOT/.work}
+# A fresh name and a private child directory are allocated even if KEEP=1.
+WORK=$(python3 "$ROOT/test/sandbox.py" new "$CT" "$$") || exit 2
+RIG=${WORK##*/}
+readonly RIG WORK
+echo "Test run $RIG" >&2
+finish_sandbox() {
+  if [ "${KEEP:-0}" = 1 ]; then
+    echo "Retained $RIG. After this shell exits, run make clean RUN=$RIG" >&2
+  else
+    python3 "$ROOT/test/sandbox.py" finish "$WORK" "$$"
+  fi
+}
+sandbox_exit() {
+  local result=$?
+  finish_sandbox || result=1
+  exit "$result"
+}
+trap sandbox_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Prove that load restores a missing tag without removing any of the
+# developer's tags or requiring an empty image cache.
+sandbox_image() {
+  local tag="localhost/$RIG:offline"
+  "$CT" tag "$IMG" "$tag" >/dev/null || return 1
+  echo "$tag"
+}
 M="python3 $ROOT/bin/clickduet"
 UP_EXTRA=${CLICKDUET_UP_EXTRA:-}
 export CLICKDUET_RUNTIME=$CT CLICKDUET_IMAGE=$IMG
@@ -47,15 +74,15 @@ ms() { echo $(( $(now_ns) / 1000000 )); }
 median() { printf '%s\n' "$@" | sort -n | awk '{ a[NR] = $1 } END { if (NR) print a[int((NR + 1) / 2)] }'; }
 
 rig_down() {
-  ct_rm 5 cd-a cd-b cd-a-keeper cd-b-keeper
-  $CT volume rm -f cd-a-data cd-b-data cd-a-keeper-data cd-b-keeper-data >/dev/null 2>&1
-  $CT network rm cd-link cd-lan-a cd-lan-b >/dev/null 2>&1
+  ct_rm 5 ${RIG}-a ${RIG}-b ${RIG}-a-keeper ${RIG}-b-keeper
+  $CT volume rm ${RIG}-a-data ${RIG}-b-data ${RIG}-a-keeper-data ${RIG}-b-keeper-data >/dev/null 2>&1
+  $CT network rm ${RIG}-link ${RIG}-lan-a ${RIG}-lan-b >/dev/null 2>&1
   rm -rf "$WORK/conf-a" "$WORK/conf-b"
   return 0
 }
 
 link_arg() { # podman and docker spell "this network, this address" differently
-  if [ "$CT" = docker ]; then echo "--network=name=cd-link,ip=$1"; else echo "--network=cd-link:ip=$1"; fi
+  if [ "$CT" = docker ]; then echo "--network=name=${RIG}-link,ip=$1"; else echo "--network=${RIG}-link:ip=$1"; fi
 }
 
 node_opts() { # the options that describe node a|b on the rig
@@ -64,26 +91,26 @@ node_opts() { # the options that describe node a|b on the rig
   else id=2 kport=$KB ip=$IP_B kip=$KIP_B peer=a pip=$IP_A pkip=$KIP_A; fi
   # The peer's names are fixed addresses (--add-host), as they would be between two real servers:
   # a peer that is down then fails to connect; it does not fail to resolve.
-  echo "--name cd-$n --node-id $id --advertise cd-$n --advertise-keeper cd-$n-keeper --peer cd-$peer --peer-keeper cd-$peer-keeper" \
-       "--secret-file $WORK/secret --conf $WORK/conf-$n --network cd-lan-$n --publish 127.0.0.1::9000 --keeper-port $kport --raft-bind none" \
-       "--run-arg=--add-host=cd-$peer:$pip --run-arg=--add-host=cd-$peer-keeper:$pkip" \
+  echo "--name ${RIG}-$n --node-id $id --advertise ${RIG}-$n --advertise-keeper ${RIG}-$n-keeper --peer ${RIG}-$peer --peer-keeper ${RIG}-$peer-keeper" \
+       "--secret-file $WORK/secret --conf $WORK/conf-$n --network ${RIG}-lan-$n --publish 127.0.0.1::9000 --keeper-port $kport --raft-bind none" \
+       "--run-arg=--add-host=${RIG}-$peer:$pip --run-arg=--add-host=${RIG}-$peer-keeper:$pkip" \
        "--server-run-arg=$(link_arg "$ip") --keeper-run-arg=$(link_arg "$kip") --low-memory $UP_EXTRA"
 }
 # shellcheck disable=SC2046
 node_up() { local n=$1; shift; $M up $(node_opts "$n") "$@"; }   # the real `clickduet up`
-Ma() { local c=$1; shift; $M "$c" --name cd-a --conf "$WORK/conf-a" "$@"; }
-Mb() { local c=$1; shift; $M "$c" --name cd-b --conf "$WORK/conf-b" "$@"; }
-Mn() { local n=$1 c=$2; shift 2; $M "$c" --name "cd-$n" --conf "$WORK/conf-$n" "$@"; }
+Ma() { local c=$1; shift; $M "$c" --name ${RIG}-a --conf "$WORK/conf-a" "$@"; }
+Mb() { local c=$1; shift; $M "$c" --name ${RIG}-b --conf "$WORK/conf-b" "$@"; }
+Mn() { local n=$1 c=$2; shift 2; $M "$c" --name "${RIG}-$n" --conf "$WORK/conf-$n" "$@"; }
 
 # q NODE [client options]: SQL as the local admin, through the client inside the server container.
 # async_insert is switched off so that an INSERT answers when the row is written, not when a buffer is flushed.
 # No stdin is handed to the client: with stdin open, an INSERT waits for rows on it even when the
 # statement already carries its VALUES, and never returns when nobody closes that stdin.
-q() { local n=$1; shift; $CT exec "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 "$@" </dev/null; }
+q() { local n=$1; shift; $CT exec "${RIG}-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 "$@" </dev/null; }
 # qin: the same, reading the query or the rows from stdin
-qin() { local n=$1; shift; $CT exec -i "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 "$@"; }
+qin() { local n=$1; shift; $CT exec -i "${RIG}-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 "$@"; }
 # qd: like q with the server's defaults untouched (async_insert = 1 in 26.8)
-qd() { local n=$1; shift; $CT exec "cd-$n" clickhouse-client --config-file /etc/clickduet/client.xml "$@" </dev/null; }
+qd() { local n=$1; shift; $CT exec "${RIG}-$n" clickhouse-client --config-file /etc/clickduet/client.xml "$@" </dev/null; }
 # err1: the line of an error output that carries the server's code and text
 err1() { grep -m1 -E 'Code: [0-9]+' | sed 's/^Received exception from server[^:]*: *//' | cut -c1-"${1:-420}"; }
 
@@ -115,9 +142,9 @@ net_create() {
 
 rig_up() {
   rig_down; mkdir -p "$WORK"
-  net_create --subnet $LINK_SUBNET cd-link
-  net_create cd-lan-a
-  net_create cd-lan-b
+  net_create --subnet $LINK_SUBNET ${RIG}-link || return 1
+  net_create ${RIG}-lan-a || return 1
+  net_create ${RIG}-lan-b || return 1
   [ -s "$WORK/secret" ] || (umask 077; $M secret > "$WORK/secret")
   node_up a --role lead >/dev/null || return 1
   node_up b --role follow >/dev/null || return 1
@@ -125,15 +152,15 @@ rig_up() {
 }
 
 # The wire between the two servers. Both containers of node B leave the link.
-linkcut() { $CT network disconnect cd-link cd-b; $CT network disconnect cd-link cd-b-keeper; }
-linkheal() { $CT network connect --ip $IP_B cd-link cd-b; $CT network connect --ip $KIP_B cd-link cd-b-keeper; }
+linkcut() { $CT network disconnect ${RIG}-link ${RIG}-b; $CT network disconnect ${RIG}-link ${RIG}-b-keeper; }
+linkheal() { $CT network connect --ip $IP_B ${RIG}-link ${RIG}-b; $CT network connect --ip $KIP_B ${RIG}-link ${RIG}-b-keeper; }
 
 # kill_node NODE: power loss. start_node NODE: the containers come back as the runtime's restart would bring them.
-kill_node() { $CT kill "cd-$1" "cd-$1-keeper" >/dev/null 2>&1; }
-start_node() { $CT start "cd-$1-keeper" "cd-$1" >/dev/null 2>&1; }
+kill_node() { $CT kill "${RIG}-$1" "${RIG}-$1-keeper" >/dev/null 2>&1; }
+start_node() { $CT start "${RIG}-$1-keeper" "${RIG}-$1" >/dev/null 2>&1; }
 
 # keeper_says NODE: what that node's Keeper logged about taking the other node in
-keeper_says() { $CT logs "cd-$1-keeper" 2>&1 | grep -E 'Update was not accepted|not accepted by Raft' | tail -"${2:-3}" | cut -c1-230 | sed 's/^/         /'; }
+keeper_says() { $CT logs "${RIG}-$1-keeper" 2>&1 | grep -E 'Update was not accepted|not accepted by Raft' | tail -"${2:-3}" | cut -c1-230 | sed 's/^/         /'; }
 
 # lead/follow as the nodes' own state files say
 role_of() { sed -n 's/.*"role": "\([a-z]*\)".*/\1/p' "$WORK/conf-$1/state.json"; }

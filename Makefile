@@ -4,7 +4,7 @@
 #   make test               all failure scenarios (two nodes, four containers, on this machine)
 #   make test T="s01 s06"   only these scenarios
 #   make probes             the Keeper probes behind the design (s00)
-#   make clean              remove what an interrupted test run left behind
+#   make clean              list retained runs, then use make clean RUN=<run-id>
 #
 # The runtime is Podman, or Docker where there is no Podman; CLICKDUET_RUNTIME=docker forces Docker.
 
@@ -26,6 +26,7 @@ lint:
 
 unit:
 	python3 test/test_operations.py
+	python3 test/test_sandbox.py
 
 test: unit
 	test/scenarios.sh $(T)
@@ -33,7 +34,5 @@ test: unit
 probes:
 	test/probes/keeper-learner.sh
 
-# Only the rig's own containers (cd-a, cd-b and their Keepers), volumes, networks and work directory.
 clean:
-	@. test/lib.sh && rig_down && echo "removed the test containers, volumes and networks"
-	rm -rf .work bin/__pycache__
+	python3 test/sandbox.py clean

@@ -30,10 +30,10 @@ P1=${CLICKDUET_PROBE_PORT_1:-19281}; P2=${CLICKDUET_PROBE_PORT_2:-19282}
 PROBE_SUBNET=10.97.1.0/24
 kip() { echo "10.97.1.1$1"; }
 
-clean() { ct_rm 3 cdp-k1 cdp-k2 cdp-addr; $CT volume rm -f cdp-k1-data cdp-k2-data >/dev/null 2>&1; $CT network rm cdp-net >/dev/null 2>&1; rm -rf "$D"; }
-srv() { # srv ID ROLE PORT -> one <server> line; Keeper N lives on host cdp-kN
-  if [ "$2" = learner ]; then echo "<server><id>$1</id><hostname>cdp-k$1</hostname><port>$3</port><can_become_leader>false</can_become_leader></server>"
-  else echo "<server><id>$1</id><hostname>cdp-k$1</hostname><port>$3</port></server>"; fi
+clean() { ct_rm 3 ${RIG}-p-k1 ${RIG}-p-k2 ${RIG}-p-addr; $CT volume rm ${RIG}-p-k1-data ${RIG}-p-k2-data >/dev/null 2>&1; $CT network rm ${RIG}-p-net >/dev/null 2>&1; rm -rf "$D"; }
+srv() { # srv ID ROLE PORT -> one <server> line; Keeper N lives on host ${RIG}-p-kN
+  if [ "$2" = learner ]; then echo "<server><id>$1</id><hostname>${RIG}-p-k$1</hostname><port>$3</port><can_become_leader>false</can_become_leader></server>"
+  else echo "<server><id>$1</id><hostname>${RIG}-p-k$1</hostname><port>$3</port></server>"; fi
 }
 kcfg() { # kcfg ID "<server lines>"
   mkdir -p "$D/conf-k$1"
@@ -61,12 +61,12 @@ XML
 port_of() { [ "$1" = 1 ] && echo "$P1" || echo "$P2"; }
 krun() { local id=$1 mount_opts=ro; shift
   if [ "$CT" = podman ] && [ -e /sys/fs/selinux/enforce ]; then mount_opts=ro,Z; fi
-  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name "cdp-k$id" --hostname "cdp-k$id" --network cdp-net --ip "$(kip "$id")" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
-    -v "cdp-k$id-data:/duet/keeper" -v "$D/conf-k$id:/etc/clickduet-keeper:$mount_opts" "$IMG" \
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name "${RIG}-p-k$id" --hostname "${RIG}-p-k$id" --network ${RIG}-p-net --ip "$(kip "$id")" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
+    -v "${RIG}-p-k$id-data:/duet/keeper" -v "$D/conf-k$id:/etc/clickduet-keeper:$mount_opts" "$IMG" \
     keeper --config-file=/etc/clickduet-keeper/keeper.xml "$@" >/dev/null
 }
-kstop() { $CT stop -t 30 "cdp-k$1" >/dev/null 2>&1; $CT rm -f "cdp-k$1" >/dev/null 2>&1; }
-kc() { local id=$1; shift; $CT exec "cdp-k$id" clickhouse keeper-client -h 127.0.0.1 -p 9181 --operation-timeout 5 -q "$*" 2>&1 </dev/null; }
+kstop() { $CT stop -t 30 "${RIG}-p-k$1" >/dev/null 2>&1; $CT rm -f "${RIG}-p-k$1" >/dev/null 2>&1; }
+kc() { local id=$1; shift; $CT exec "${RIG}-p-k$id" clickhouse keeper-client -h 127.0.0.1 -p 9181 --operation-timeout 5 -q "$*" 2>&1 </dev/null; }
 # flw ID COMMAND: a four-letter command over the port published on 127.0.0.1 (no shell and no nc in the container)
 flw() { python3 -c '
 import socket, sys
@@ -85,13 +85,13 @@ members() { kc "$1" "get /keeper/config" | grep '^server' | tr '\n' ' ' | sed 's
 addr() { $CT inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" 2>/dev/null | sed 's/ $//'; }
 # what the runtime does with the address of a container that is removed and created again (no fixed address)
 readdr() { local a b
-  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
-  a=$(addr cdp-addr); ct_rm 0 cdp-addr
-  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
-  b=$(addr cdp-addr); ct_rm 0 cdp-addr
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name ${RIG}-p-addr --network ${RIG}-p-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
+  a=$(addr ${RIG}-p-addr); ct_rm 0 ${RIG}-p-addr
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name ${RIG}-p-addr --network ${RIG}-p-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
+  b=$(addr ${RIG}-p-addr); ct_rm 0 ${RIG}-p-addr
   echo "$a, then $b"
 }
-alive() { [ "$($CT inspect --format '{{.State.Status}}' "cdp-k$1" 2>/dev/null)" = running ]; }
+alive() { [ "$($CT inspect --format '{{.State.Status}}' "${RIG}-p-k$1" 2>/dev/null)" = running ]; }
 nkids() { kc "$1" "ls /probe" | tr ' ' '\n' | grep -c '^n[0-9]'; }
 put() { local id=$1 a=$2 b=$3 i; for i in $(seq "$a" "$b"); do kc "$id" "create /probe/n$i \"v$i\"" >/dev/null; done; }
 # writable ID SECONDS -> ms until a write through this Keeper is read back
@@ -102,10 +102,10 @@ writable() { local t0 v; t0=$(ms)
     sleep 0.1
   done
 }
-line() { echo "  k$1: container $($CT inspect --format '{{.State.Status}}, exit {{.State.ExitCode}}' "cdp-k$1" 2>&1); ruok [$(flw "$1" ruok)]; zk_server_state [$(state "$1")]; members [$(members "$1" | cut -c1-150)]; $(flw "$1" lgif | grep -E '^(last_log_idx|last_committed_log_idx)' | tr '\n\t' ' =')"; }
+line() { echo "  k$1: container $($CT inspect --format '{{.State.Status}}, exit {{.State.ExitCode}}' "${RIG}-p-k$1" 2>&1); ruok [$(flw "$1" ruok)]; zk_server_state [$(state "$1")]; members [$(members "$1" | cut -c1-150)]; $(flw "$1" lgif | grep -E '^(last_log_idx|last_committed_log_idx)' | tr '\n\t' ' =')"; }
 
 pair() { # a fresh voter (1) and learner (2) with 40 znodes written through the voter
-  clean; mkdir -p "$D"; $CT network create --subnet "$PROBE_SUBNET" cdp-net >/dev/null
+  clean; mkdir -p "$D"; $CT network create --subnet "$PROBE_SUBNET" ${RIG}-p-net >/dev/null
   local both; both="$(srv 1 voter 9234) $(srv 2 learner 9234)"
   kcfg 1 "$both"; kcfg 2 "$both"
   krun 1; krun 2
@@ -123,7 +123,7 @@ p1_to_p4() { echo "== p1 a voter and a learner"
   echo "  mntr zk_server_state: voter says [$(state 1)], learner says [$(state 2)]"
   kc 2 'create /probe/n1001 "via-learner"' >/dev/null; [ "$(kc 1 'get /probe/n1001' | tail -1)" = via-learner ] && ok "a write sent to the learner is forwarded and visible on the voter" || bad "write through the learner"
   echo "== p2 the voter is killed"
-  want=$(nkids 2); $CT kill cdp-k1 >/dev/null; sleep 12
+  want=$(nkids 2); $CT kill ${RIG}-p-k1 >/dev/null; sleep 12
   echo "  12 s later, learner: ruok [$(flw 2 ruok)], zk_server_state [$(state 2)]"
   t0=$(ms); out=$(kc 2 'get /probe/n1'); echo "  a client session on the learner: the client program gave up after $(( $(ms) - t0 )) ms: $(echo "$out" | grep -m1 -iE 'reject|refus|timeout|loss|exception' | cut -c1-200)"
   echo "         $(echo "$out" | grep -m1 'handshake' | cut -c1-200)"
@@ -136,7 +136,7 @@ p1_to_p4() { echo "== p1 a voter and a learner"
   echo "== p4 the same config WITH --force-recovery (3 runs from the same state)"
   local i
   for i in 1 2 3; do
-    kstop 2; [ $i = 1 ] || { pair || { bad "pair for run $i"; return 1; }; want=$(nkids 2); $CT kill cdp-k1 >/dev/null; kstop 2; }
+    kstop 2; [ $i = 1 ] || { pair || { bad "pair for run $i"; return 1; }; want=$(nkids 2); $CT kill ${RIG}-p-k1 >/dev/null; kstop 2; }
     kcfg 2 "$(srv 2 voter 9234)"; t0=$(ms); krun 2 --force-recovery
     if t=$(writable 2 60); then t=$(( $(ms) - t0 )); ts="$ts $t"; echo "  run $i: writable $t ms after the container was started; znodes kept: $(nkids 2) of $want"; else bad "run $i: not writable after 60 s"; return 1; fi
   done
@@ -151,7 +151,7 @@ p5_p6() { # p5_p6 same|newport
   [ "$how" = newport ] && port=9235
   echo "== p5 ($how) the old voter returns; the promoted Keeper listens on Raft port $port"
   pair || { bad "the pair did not come up"; return 1; }
-  $CT kill cdp-k1 >/dev/null; kstop 2
+  $CT kill ${RIG}-p-k1 >/dev/null; kstop 2
   kcfg 2 "$(srv 2 voter $port)"; krun 2 --force-recovery; writable 2 60 >/dev/null || { bad "recovery"; return 1; }
   kstop 2; krun 2; writable 2 60 >/dev/null
   put 2 41 60; n=$(nkids 2)
@@ -164,34 +164,34 @@ p5_p6() { # p5_p6 same|newport
     [ "$(nkids 2)" = 80 ] && ok "an absent pre-registered learner does not block writes" || bad "writes with an absent learner"
     n=80
   fi
-  $CT start cdp-k1 >/dev/null; sleep 20
+  $CT start ${RIG}-p-k1 >/dev/null; sleep 20
   echo "  20 s after the old voter (old data, old config, Raft port 9234) was started:"
   line 1; line 2
   if alive 2; then
     [ "$(nkids 2)" = "$n" ] && ok "$how: the promoted Keeper still runs and has its $n znodes" || bad "$how: promoted Keeper has $(nkids 2) znodes, wanted $n"
-    echo "  old voter's log: $($CT logs --since 25s cdp-k1 2>&1 | grep -iE 'failed to connect|refused' | awk '{ $1 = ""; $2 = ""; $3 = ""; $4 = ""; $5 = ""; print }' | sort | uniq -c | sort -rn | head -1 | cut -c1-200)"
+    echo "  old voter's log: $($CT logs --since 25s ${RIG}-p-k1 2>&1 | grep -iE 'failed to connect|refused' | awk '{ $1 = ""; $2 = ""; $3 = ""; $4 = ""; $5 = ""; print }' | sort | uniq -c | sort -rn | head -1 | cut -c1-200)"
   else
-    if [ "$how" = same ]; then ok "same: reproduced: the promoted Keeper exited ($($CT inspect --format 'exit code {{.State.ExitCode}}' cdp-k2)) when the old voter came back"
+    if [ "$how" = same ]; then ok "same: reproduced: the promoted Keeper exited ($($CT inspect --format 'exit code {{.State.ExitCode}}' ${RIG}-p-k2)) when the old voter came back"
     else bad "newport: the promoted Keeper stopped"; fi
-    $CT logs cdp-k2 2>&1 | grep -E 'rollback|LOGICAL_ERROR|unknown peer' | head -4 | cut -c1-260 | sed 's/^/    k2: /'
-    $CT logs --since 25s cdp-k1 2>&1 | grep -E 'unknown peer|BECOME' | head -2 | cut -c1-200 | sed 's/^/    k1: /'
+    $CT logs ${RIG}-p-k2 2>&1 | grep -E 'rollback|LOGICAL_ERROR|unknown peer' | head -4 | cut -c1-260 | sed 's/^/    k2: /'
+    $CT logs --since 25s ${RIG}-p-k1 2>&1 | grep -E 'unknown peer|BECOME' | head -2 | cut -c1-200 | sed 's/^/    k1: /'
     return 0
   fi
   kc 1 'create /probe/n901 "stale"' >/dev/null; echo "  the old voter still serves its own stale copy: a write on it was $([ "$(kc 1 'get /probe/n901' | tail -1)" = stale ] && echo accepted || echo refused); it has $(nkids 1) znodes"
   [ "$how" = newport ] || return 0
   echo "-- p6 the old voter is emptied and started as learner 1 on port $port; nothing is done on the promoted Keeper"
   echo "  without a fixed address a container removed and created again on this network got: $(readdr)"
-  ct_rm 3 cdp-k1; $CT volume rm -f cdp-k1-data >/dev/null
+  ct_rm 3 ${RIG}-p-k1; $CT volume rm ${RIG}-p-k1-data >/dev/null
   kcfg 1 "$(srv 2 voter $port) $(srv 1 learner $port)"
   t0=$(ms); krun 1
   i=0; until [ "$(nkids 1 2>/dev/null)" = 80 ]; do sleep 0.5; i=$((i+1)); [ $i -gt 120 ] && break; done
   t=$(( $(ms) - t0 ))
   if [ "$(nkids 1)" = 80 ]; then ok "the emptied old voter had all 80 znodes $t ms after it was started"
   else bad "old voter has $(nkids 1) of 80 znodes after $t ms"
-    $CT logs cdp-k2 2>&1 | grep -E 'server 1|peer \(1\)|peer 1|cdp-k1|not accepted' | tail -6 | cut -c1-260 | sed 's/^/    k2: /'
-    $CT logs cdp-k1 2>&1 | tail -6 | cut -c1-260 | sed 's/^/    k1: /'
+    $CT logs ${RIG}-p-k2 2>&1 | grep -E "server 1|peer \(1\)|peer 1|${RIG}-p-k1|not accepted" | tail -6 | cut -c1-260 | sed 's/^/    k2: /'
+    $CT logs ${RIG}-p-k1 2>&1 | tail -6 | cut -c1-260 | sed 's/^/    k1: /'
   fi
-  echo "  addresses: k1 $(addr cdp-k1), k2 $(addr cdp-k2)"
+  echo "  addresses: k1 $(addr ${RIG}-p-k1), k2 $(addr ${RIG}-p-k2)"
   line 1; line 2
   echo "  promoted Keeper mntr: $(flw 2 mntr | grep -E 'zk_followers|zk_synced' | tr '\n\t' ' =')"
 }
