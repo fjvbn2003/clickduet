@@ -1,10 +1,13 @@
 # clickduet
 
-Replicated ClickHouse on **two servers**: no third node, no shared volume, no
-Kubernetes. Two containers per server, started with Podman or Docker by one
-Python file.
+[![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
-[한국어](README.ko.md)
+[한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Network partition lab](https://github.com/fjvbn2003/duet-lab) · [Two-VM trial](test/results/operations.md)
+
+**Keep a second copy of ClickHouse tables on another server.** Each
+host runs ClickHouse and Keeper in Podman or Docker. One Keeper votes,
+one learns. Compare replicated partitions, inspect the cost of promotion
+and recover inserts left on a returning server.
 
 > **Read this first.**
 >
@@ -18,9 +21,9 @@ Python file.
 > - **Split brain is possible**: promote during a link cut, or let the old
 >   lead restart by itself after a promote, and both servers accept writes.
 >   `status` shows it, `rejoin` and `salvage` repair it; nothing prevents it.
-> - Version 0.1.0 was measured on **one machine** (arm64, Docker), the two
->   nodes as containers. Two real hosts, x86_64 and Podman are **not
->   measured**. See [Not measured](#not-measured).
+> - The original benchmarks used two containers per site on one machine.
+>   We also tested published ports, distributed DDL and systemd restarts
+>   across two Linux guests. See [test coverage](#deployment-checks).
 >
 > If you can get a third machine, even a small one, run a three-node Keeper
 > instead. That is the supported layout and it fails over without you.
@@ -101,11 +104,29 @@ file: `clickduet bundle` on a connected machine, `clickduet load` on the
 server. The whole sequence, including failures, is in
 [examples/README.md](examples/README.md).
 
+## Monitor an existing pair
+
+Use `check` for periodic, read-only monitoring of Keeper membership, epochs, replication queues and delay.
+`status` attempts a real test write by default.
+
+```sh
+bin/clickduet check --json
+bin/clickduet check --prometheus --max-lag-seconds 59
+```
+
+A healthy check exits 0. A degraded check exits 1. The threshold above is an example.
+If the epochs disagree, isolate writers and inspect both servers. Preserve Keeper data and detached parts before choosing a recovery path.
+
+See the [operations guide](docs/operations.md) for metrics and recovery steps.
+To try a partition on a disposable pair, run
+`./duet-lab run clickhouse --report replay.html` in [Duet Lab](https://github.com/fjvbn2003/duet-lab).
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `up` | Start this node (server and Keeper) and join the pair. A lead whose peer was promoted meanwhile does not start Keeper. |
+| `check [--json] [--max-lag-seconds N]` | Read-only replication checks. Also accepts `--prometheus`. |
 | `status` | Roles, epochs, Keeper membership, read-only tables, queues, and one quorum insert timed end to end. Exit 0 healthy, 1 degraded. |
 | `verify` | Compare the replicated tables of both nodes. Exit 0 identical, 1 different, 2 cannot compare. `--json`. |
 | `promote --accept-data-loss` | On the follow, when the lead is lost: make this node the lead. |
@@ -114,7 +135,7 @@ server. The whole sequence, including failures, is in
 | `join` | On a follow: create the peer's replicated tables here. |
 | `guard` | Exit 1 if this lead was superseded. For a systemd unit's `ExecStartPre`. |
 | `bundle`, `load` | Carry the image and the program to an offline host in one checksummed file. |
-| `quadlet` | Write Podman Quadlet units for this node. **Not measured.** |
+| `quadlet [--strict-boot]` | Generate Podman units. The strict option blocks voter startup while the peer cannot be queried. |
 | `down` | Remove this node's containers. Data and config stay. |
 | `client`, `keeper` | `clickhouse-client` on this node; a Keeper four-letter command. |
 | `secret`, `version` | A new shared secret; versions for a bug report. |
@@ -187,19 +208,25 @@ Raw output: [test/results/](test/results/).
   ([SECURITY.md](SECURITY.md)).
 - One shard, two replicas. No TLS between the nodes in 0.1.0.
 
+## Deployment checks
+
+On 2026-12-14 UTC two Rocky Linux 9.8 x86_64 KubeVirt guests on separate
+workers ran rootless Podman 5.8.2 with SELinux enforcing. They used published
+IPv4 ports. Both servers completed `CREATE DATABASE` and `CREATE TABLE`
+with `ON CLUSTER`. We observed different values during a link cut, matching
+values after reconnection and a passing `verify`. We also moved both nodes
+to user Quadlet services, restarted each side and tested the strict boot
+refusal with the other host's services stopped.
+
+See the [recorded check](test/results/operations.md),
+[upgrade notes](docs/operations.md#published-ports-and-restarts) and
+[earlier CI run](https://github.com/fjvbn2003/clickduet/actions/runs/48927753722).
+The original performance numbers above come from the one-machine runs.
+
 ## Not measured
 
-- **Two separate hosts.** In particular `CREATE ... ON CLUSTER` when each
-  node reaches the other through published ports. Replication and the tool's
-  own commands do not depend on it; if it does not work in your layout,
-  create tables on one node and run `clickduet join` on the other.
-- **x86_64 and Linux outside CI.** The CI runs the scenarios and the Keeper
-  probes on GitHub's ubuntu-24.04 x86_64 runners with Docker 28.0.4 and with
-  Podman 4.9.3 as the runner's unprivileged user; all checks pass with both
-  (run [48927753722](https://github.com/fjvbn2003/clickduet/actions/runs/48927753722)). The amd64 image needs AVX2 (x86-64-v3); a CPU without it was not
-  tried.
-- **Rootful Podman**, SELinux, host directories as volumes.
-- **Quadlet units and `guard` under systemd.**
+- Rootful Podman and host directories for server or Keeper data.
+- Physical failures, long-distance networks and CPUs without AVX2.
 - Data beyond tens of megabytes, sustained load, schema changes during a
   split, ClickHouse versions other than 26.8.61.11, upgrades.
 

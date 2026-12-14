@@ -361,12 +361,15 @@ clickduet raises the count, so it was still offering it, every 15 s by then.
 | Container from the loaded image with `--network none` | runs | runs |
 | `quadlet --dry-run` | two units, Keeper's with the guard; text only | the same |
 
+## Quadlet and two-host checks
+
+The original timing runs used one Docker host. We subsequently exercised
+the generated user units under systemd, including restart, strict boot
+refusal and recovery. Run `test/quadlet.sh` on a disposable rootless Podman
+host. See [the deployment checks](../test/results/operations.md) for separate
+VMs and [the operations guide](operations.md) for published IPv4 ports.
+
 ## Not measured
 
-s02 (two voting Keepers) and s18 (the Quadlet units under systemd) from the
-plan were not run. Neither were two separate hosts. x86_64 Linux with Docker
-and with Podman is covered by CI only: every check passes there
-([`0.1.0-x86_64-ci-docker.log`](../test/results/0.1.0-x86_64-ci-docker.log),
-[`0.1.0-x86_64-ci-podman.log`](../test/results/0.1.0-x86_64-ci-podman.log)),
-and its timings are not compared on this page. The full list is in
-[design.md](design.md#not-measured).
+s02 (two voting Keepers) was excluded by design. The remaining gaps are
+listed in [design.md](design.md#not-measured).

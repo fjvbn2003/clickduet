@@ -1,0 +1,362 @@
+"""Offline regression tests. No runtime or cluster is needed."""
+import argparse
+import json
+from pathlib import Path
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+CLI = Path(__file__).resolve().parents[1] / "bin" / "clickduet"
+tool = runpy.run_path(str(CLI))
+write = tool["write_private"]
+
+
+class PrivateFiles(unittest.TestCase):
+    def test_replace_preserves_previous_reader_and_unrelated_files(self):
+        # A reader that already opened the old file must see a complete old version.
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d, "secret")
+            other = Path(d, "other")
+            other.write_text("unrelated")
+            for suffix in (".tmp", ".new"):
+                Path(str(file) + suffix).symlink_to(other)
+            file.write_text("old")
+            with file.open() as reader:
+                write(str(file), "new")
+                self.assertEqual(reader.read(), "old")
+            self.assertEqual(other.read_text(), "unrelated")
+            self.assertEqual(file.read_text(), "new")
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+
+    def test_failed_write_keeps_last_good_file_and_removes_scratch(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d, "state.json")
+            file.write_text("last good")
+            with self.assertRaises(UnicodeError):
+                write(str(file), "invalid: \ud800")
+            self.assertEqual(file.read_text(), "last good")
+            self.assertEqual(list(Path(d).iterdir()), [file])
+
+    def test_existing_symlink_does_not_redirect_a_private_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            other = Path(d, "other")
+            other.write_text("unrelated")
+            dest = Path(d, "secret")
+            dest.symlink_to(other)
+            write(str(dest), "new")
+            self.assertFalse(dest.is_symlink())
+            self.assertEqual(other.read_text(), "unrelated")
+
+
+class CheckOutput(unittest.TestCase):
+    def probe(self, *options):
+        with tempfile.TemporaryDirectory() as d:
+            # No real runtime can be contacted. A broken config/runtime must be
+            # representable to an alert rule without copying stderr to a label.
+            cmd = [sys.executable, str(CLI), "check"] + ["--conf", d] + list(options)
+            return subprocess.run(cmd, env={"PATH": d}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  universal_newlines=True, timeout=10)
+
+    def test_missing_dependency_is_reported_as_degraded(self):
+        p = self.probe("--json")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        result = json.loads(p.stdout)
+        self.assertIs(result["healthy"], False)
+        self.assertEqual(result["schema"], 1)
+        self.assertEqual(result["tool"], "clickduet")
+        self.assertTrue(result["reasons"])
+        self.assertFalse(any(result["nodes"].values()))
+        self.assertEqual(p.stderr, "")
+
+    def test_failure_emits_scrapable_zero(self):
+        p = self.probe("--prometheus")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn('duet_healthy{tool="clickduet"} 0', p.stdout.splitlines())
+        for family in ("duet_healthy", "duet_node_up", "duet_fault"):
+            self.assertIn("# TYPE %s gauge" % family, p.stdout.splitlines())
+            self.assertIn("# HELP %s " % family, p.stdout)
+        self.assertEqual(p.stderr, "")
+
+    def test_refuses_invalid_limits_and_ambiguous_formats(self):
+        for options in (("--json", "--prometheus"), ("--max-lag-seconds", "-1"), ("--timeout", "0")):
+            self.assertEqual(self.probe(*options).returncode, 2)
+
+
+class OperatorLock(unittest.TestCase):
+    def test_busy_node_refuses_mutations_but_still_reports_health(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PATH": home}
+            options = ["--name", "test"]  # no container runtime on PATH
+            with mock.patch.dict(os.environ, env):
+                with tool["operation_lock"]("test"):
+                    p = subprocess.run([sys.executable, str(CLI), "down"] + options, env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertIn(b"busy", p.stderr)
+                    p = subprocess.run([sys.executable, str(CLI), "check", "--json"] + options, env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                    self.assertIs(json.loads(p.stdout)["healthy"], False)
+                    with tool["operation_lock"]("another-node"):
+                        pass
+                with tool["operation_lock"]("test"):
+                    pass
+
+
+class Recovery(unittest.TestCase):
+    def test_guard_must_reach_a_local_server_on_the_lead(self):
+        guard = tool["cmd_guard"]
+        st = {"name": "test", "node": 1, "role": "lead", "epoch": 4}
+        with mock.patch.dict(guard.__globals__, load_state=lambda args: st, server_ready=lambda st: False,
+                             peer_facts=mock.Mock(side_effect=AssertionError), say=mock.Mock()):
+            self.assertEqual(guard(argparse.Namespace(wait_server=0, strict_boot=False)), 1)
+
+    def test_strict_guard_refuses_an_unreachable_peer_but_the_follow_can_boot(self):
+        guard = tool["cmd_guard"]
+        st = {"name": "test", "node": 1, "role": "lead", "epoch": 4}
+        args = argparse.Namespace(wait_server=0, strict_boot=True)
+        with mock.patch.dict(guard.__globals__, load_state=lambda args: st, server_ready=lambda st: True,
+                             peer_facts=mock.Mock(return_value=(None, "timeout")), say=mock.Mock()):
+            self.assertEqual(guard(args), 1)
+            self.assertEqual(guard(argparse.Namespace(wait_server=0, strict_boot=False)), 0)
+            st["role"] = "follow"
+            self.assertEqual(guard(args), 0)
+
+    def test_guard_rejects_unexpected_peer_ids_roles_or_newer_epochs(self):
+        guard = tool["cmd_guard"]
+        st = {"name": "test", "node": 1, "role": "lead", "epoch": 4}
+        args = argparse.Namespace(wait_server=0, strict_boot=False)
+        for changes in ({"node": 1}, {"node": 3}, {"role": "invalid"}, {"epoch": 5}):
+            peer = dict({"node": 2, "role": "follow", "epoch": 4}, **changes)
+            with mock.patch.dict(guard.__globals__, load_state=lambda args: st, server_ready=lambda st: True,
+                                 peer_facts=mock.Mock(return_value=(peer, None)), say=mock.Mock()):
+                self.assertEqual(guard(args), 1, peer)
+
+    def test_quadlet_honors_strict_boot_and_waits_for_the_server(self):
+        with tempfile.TemporaryDirectory() as d:
+            secret = Path(d, "secret")
+            secret.write_text("example-secret-for-testing")
+            p = subprocess.run([sys.executable, str(CLI), "quadlet", "--dry-run", "--name", "check",
+                                "--role", "lead", "--node-id", "1", "--advertise", "192.0.2.10",
+                                "--peer", "192.0.2.11", "--runtime", "podman", "--strict-boot",
+                                "--conf", str(Path(d, "conf with spaces")), "--secret-file", str(secret)],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            pre = next(line for line in p.stdout.splitlines() if line.startswith("ExecStartPre="))
+            self.assertIn("--strict-boot", pre)
+            self.assertIn("--wait-server", pre)
+            self.assertNotIn("example-secret", p.stdout + p.stderr)
+            self.assertIn("PodmanArgs=--add-host=n1.clickduet.invalid:127.0.0.1", p.stdout)
+
+    def test_mounted_volume_is_never_forced_out_from_under_another_user(self):
+        st = {"runtime": "podman", "keeper_data": "shared-store"}
+        def runtime(cmd, timeout):
+            # Podman can remove dependent containers on a forced volume rm.
+            if cmd[:3] == ["podman", "volume", "rm"]:
+                return (0, "", "") if "-f" in cmd else (2, "", "volume is being used")
+            raise AssertionError(cmd)
+        with mock.patch.dict(tool["empty_store"].__globals__, run=runtime):
+            with self.assertRaises(SystemExit) as e:
+                tool["empty_store"](st, "keeper_data")
+            self.assertEqual(e.exception.code, 1)
+
+    def test_guard_refuses_two_leads_even_at_equal_epoch(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = {"name": "test", "node": 1, "role": "lead", "epoch": 4}
+            Path(d, "state.json").write_text(json.dumps(st))
+            args = argparse.Namespace(name="test", conf=d)
+            def peer(st, looks):
+                return {"role": "lead", "epoch": 4, "node": 2}, None
+            with mock.patch.dict(tool["cmd_guard"].__globals__, peer_facts=peer, server_ready=lambda st: True):
+                self.assertEqual(tool["cmd_guard"](args), 1)
+
+    def test_rejoin_never_rewinds_a_newer_follow_to_an_older_lead(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = {"name": "test", "node": 1, "role": "follow", "epoch": 4, "runtime": "docker"}
+            Path(d, "state.json").write_text(json.dumps(st))
+            args = argparse.Namespace(name="test", conf=d, wipe=True)
+            def peer(st):
+                return {"role": "lead", "epoch": 3, "node": 2}, None
+            def unexpected(*a, **kw):
+                self.fail("made a request to start the wipe before checking both epochs")
+            with mock.patch.dict(tool["cmd_rejoin"].__globals__, peer_facts=peer, server_ready=lambda st: True,
+                                 container_state=lambda st, name: ("running", 0), peer_sql=unexpected, run=unexpected):
+                with self.assertRaises(SystemExit) as e:
+                    tool["cmd_rejoin"](args)
+                self.assertEqual(e.exception.code, 1)
+
+
+class PublishedHosts(unittest.TestCase):
+    def test_quadlet_keeps_per_container_network_options(self):
+        with tempfile.TemporaryDirectory() as d:
+            secret = Path(d, "secret")
+            secret.write_text("x" * 32)
+            cmd = [sys.executable, str(CLI), "quadlet", "--dry-run", "--conf", d,
+                   "--role", "lead", "--node-id", "1", "--secret-file", str(secret),
+                   "--advertise", "a", "--peer", "b", "--run-arg=--add-host=b:192.0.2.12",
+                   "--server-run-arg=--network=link:ip=192.0.2.21",
+                   "--keeper-run-arg=--network=link:ip=192.0.2.31"]
+            text = subprocess.check_output(cmd, universal_newlines=True)
+            _, server, keeper = text.split("[Container]")
+            for unit in (server, keeper):
+                self.assertIn("PodmanArgs=--add-host=b:192.0.2.12", unit)
+            self.assertIn("PodmanArgs=--network=link:ip=192.0.2.21", server)
+            self.assertNotIn("192.0.2.31", server)
+            self.assertIn("PodmanArgs=--network=link:ip=192.0.2.31", keeper)
+            self.assertNotIn("192.0.2.21", keeper)
+
+    def test_cluster_ddl_uses_the_same_ids_even_behind_published_ports(self):
+        # Host addresses are not assigned to the container's interfaces.
+        import xml.etree.ElementTree as ET
+        hosts = {"1": "192.0.2.11", "2": "192.0.2.12"}
+        views = []
+        for node in (1, 2):
+            st = dict(name="test", hosts=hosts, node=node, role="lead" if node == 1 else "follow", epoch=1,
+                      image="test-image", runtime="docker", networks=["lan"], publish=[], data="data",
+                      conf="/tmp/test")
+            root = ET.fromstring(tool["server_xml"](st, "test"))
+            names = [h.text for h in root.findall("./remote_servers/duet/shard/replica/host")]
+            self.assertEqual(len(set(names)), 2)
+            self.assertEqual(root.findtext("./distributed_ddl/host_name"), names[node - 1])
+            self.assertEqual(root.findtext("./interserver_http_host"), hosts[str(node)])
+            cmd = tool["server_cmd"](st)
+            self.assertIn("--add-host=%s:127.0.0.1" % names[node - 1], cmd)
+            self.assertIn("--add-host=%s:%s" % (names[2 - node], hosts[str(3 - node)]), cmd)
+            views.append(names)
+        self.assertEqual(views[0], views[1])
+
+    def test_quadlet_uses_the_same_local_alias_as_the_container(self):
+        with tempfile.TemporaryDirectory() as d:
+            secret = Path(d, "secret")
+            secret.write_text("x" * 32)
+            common = ["--dry-run", "--conf", d, "--role", "lead", "--node-id", "1", "--secret-file", str(secret),
+                      "--advertise", "192.0.2.11", "--peer", "192.0.2.12"]
+            def render(cmd):
+                return subprocess.check_output([sys.executable, str(CLI), cmd] + common, universal_newlines=True)
+            for action in ("up", "quadlet"):
+                text = render(action)
+                # The image declares VOLUME /var/lib/clickhouse. All persistent
+                # paths are under /duet, even during Keeper recovery.
+                self.assertEqual(text.count("--tmpfs=/var/lib/clickhouse:ro"), 2)
+            options = [word for word in render("up").split() if word.startswith("--add-host=")]
+            self.assertEqual(len(options), 2)
+            for option in options:
+                self.assertIn(option, render("quadlet"))
+
+
+class FirstStart(unittest.TestCase):
+    def test_unreachable_lead_preserves_every_unrelated_file_in_the_config_directory(self):
+        up = tool["cmd_up"]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "conf")
+            folder.mkdir()
+            unrelated = folder / "keep"
+            unrelated.write_text("user notes")
+            st = dict(name="check", node=2, epoch=1, role="follow", conf=str(folder))
+            args = argparse.Namespace(name="check", dry_run=False, start_timeout=3, conf=str(folder))
+            with mock.patch.dict(up.__globals__, new_state=lambda args: (st, "example"),
+                                 write_configs=mock.Mock(), cpu_check=mock.Mock(), ensure_network=mock.Mock(),
+                                 start_server=mock.Mock(), peer_facts=mock.Mock(return_value=(None, "timeout")),
+                                 remove=mock.Mock(), die=mock.Mock(side_effect=SystemExit(1))):
+                with self.assertRaises(SystemExit):
+                    up(args)
+            self.assertTrue(unrelated.exists(), "failed startup removed unrelated files")
+            self.assertEqual(unrelated.read_text(), "user notes")
+
+
+class Shutdown(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.args = argparse.Namespace(runtime="docker", name="sample", conf=directory.name, data="sample-data")
+        Path(directory.name, "state.json").write_text(json.dumps(
+            dict(name="sample", runtime="docker", data="sample-data", initialised=True)))
+        self.changes = []
+        self.running = True
+        self.missing = False
+        self.failure = ""
+        self.removed = set()
+
+    def runtime(self, cmd, **opts):
+        action = cmd[1]
+        rc, data = 0, b""
+        if self.failure == "runtime":
+            return subprocess.CompletedProcess(cmd, 1, b"", b"unavailable")
+        if action == "container" and cmd[2] == "ls":
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if action == "container" and cmd[2] == "inspect":
+            name = cmd[-1]
+            names = {'sample': ['/etc/clickduet', '/duet/data'], 'sample-keeper': ['/etc/clickduet-keeper', '/duet/keeper']}
+            ids = {n: ("%064x" % (i + 1)) for i, n in enumerate(names)}
+            name = next((n for n, cid in ids.items() if name == cid), name)
+            if self.missing or name in self.removed:
+                return subprocess.CompletedProcess(cmd, 1, b"", b"missing")
+            mounts = [] if self.failure == "other" else [dict(Destination=p) for p in names[name]]
+            data = json.dumps([dict(Id=ids[name], Name="/" + name, Mounts=mounts,
+                                   State=dict(Status="running" if self.running else "exited"))]).encode()
+        else:
+            self.changes.append(cmd[1:])
+            rc = int(action == self.failure)
+            if action == "stop" and not rc and self.failure != "still running":
+                self.running = False
+            if action == "rm" and not rc:
+                self.removed.add(cmd[-1])
+        return subprocess.CompletedProcess(cmd, rc, data, b"error")
+
+    def down(self):
+        with mock.patch.object(subprocess, "run", side_effect=self.runtime), \
+             mock.patch("shutil.which", return_value="docker"), mock.patch("builtins.print"):
+            return tool["cmd_down"](self.args)
+
+    def test_runtime_or_stop_failure_never_reports_success_or_forces_removal(self):
+        for failure in ("runtime", "other", "stop", "still running", "rm"):
+            with self.subTest(failure=failure):
+                self.failure, self.running, self.changes = failure, True, []
+                with self.assertRaises(SystemExit) as e:
+                    self.down()
+                self.assertEqual(e.exception.code, 1)
+                if failure in ("runtime", "other"):
+                    self.assertEqual(self.changes, [])
+                if failure != "rm":
+                    self.assertFalse(any(cmd[0] == "rm" for cmd in self.changes))
+                for cmd in self.changes:
+                    self.assertNotIn("-f", cmd)
+
+    def test_only_a_confirmed_stopped_container_is_removed_by_id(self):
+        self.assertEqual(self.down(), 0)
+        self.assertTrue(any(cmd[0] == "rm" for cmd in self.changes))
+        for cmd in self.changes:
+            self.assertRegex(cmd[-1], "^[0-9a-f]{64}$")
+            self.assertNotIn("-f", cmd)
+
+    def test_an_already_absent_container_does_not_require_a_stop(self):
+        self.missing = True
+        self.assertEqual(self.down(), 0)
+        self.assertEqual(self.changes, [])
+
+    def test_rejects_path_components_in_node_names_before_opening_state(self):
+        with tempfile.TemporaryDirectory() as home:
+            cmd = [sys.executable, str(CLI), "down", "--name", "../elsewhere"]
+            p = subprocess.run(cmd, env={"PATH": "", "HOME": home}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn(b"--name", p.stderr)
+
+
+
+class UnitSettings(unittest.TestCase):
+    def test_multiline_quadlet_values_are_refused_before_opening_the_config_directory(self):
+        with tempfile.TemporaryDirectory() as home:
+            cmd = [sys.executable, "-B", str(CLI), "quadlet", "--out", "unit\nvalue"] + []
+            p = subprocess.run(cmd, env={"HOME": home, "PATH": ""}, cwd=home, timeout=5,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn(b"line", p.stderr)
+            self.assertFalse(list(Path(home).iterdir()))
+
+
+if __name__ == "__main__":
+    unittest.main()

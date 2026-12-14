@@ -59,9 +59,10 @@ kcfg() { # kcfg ID "<server lines>"
 XML
 }
 port_of() { [ "$1" = 1 ] && echo "$P1" || echo "$P2"; }
-krun() { local id=$1; shift
-  $CT run -d --name "cdp-k$id" --hostname "cdp-k$id" --network cdp-net --ip "$(kip "$id")" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
-    -v "cdp-k$id-data:/duet/keeper" -v "$D/conf-k$id:/etc/clickduet-keeper:ro" "$IMG" \
+krun() { local id=$1 mount_opts=ro; shift
+  if [ "$CT" = podman ] && [ -e /sys/fs/selinux/enforce ]; then mount_opts=ro,Z; fi
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name "cdp-k$id" --hostname "cdp-k$id" --network cdp-net --ip "$(kip "$id")" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
+    -v "cdp-k$id-data:/duet/keeper" -v "$D/conf-k$id:/etc/clickduet-keeper:$mount_opts" "$IMG" \
     keeper --config-file=/etc/clickduet-keeper/keeper.xml "$@" >/dev/null
 }
 kstop() { $CT stop -t 30 "cdp-k$1" >/dev/null 2>&1; $CT rm -f "cdp-k$1" >/dev/null 2>&1; }
@@ -84,9 +85,9 @@ members() { kc "$1" "get /keeper/config" | grep '^server' | tr '\n' ' ' | sed 's
 addr() { $CT inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" 2>/dev/null | sed 's/ $//'; }
 # what the runtime does with the address of a container that is removed and created again (no fixed address)
 readdr() { local a b
-  $CT run -d --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
   a=$(addr cdp-addr); ct_rm 0 cdp-addr
-  $CT run -d --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name cdp-addr --network cdp-net --entrypoint sleep "$IMG" 60 >/dev/null 2>&1 || { echo "(could not start a container)"; return; }
   b=$(addr cdp-addr); ct_rm 0 cdp-addr
   echo "$a, then $b"
 }

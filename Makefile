@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 SCRIPTS := $(wildcard test/*.sh) $(wildcard test/probes/*.sh)
 
-.PHONY: lint test probes clean
+.PHONY: lint unit test probes clean
 
 lint:
 	python3 -m py_compile bin/clickduet
@@ -24,7 +24,10 @@ lint:
 	  echo "shellcheck not found: skipped"; \
 	fi
 
-test:
+unit:
+	python3 test/test_operations.py
+
+test: unit
 	test/scenarios.sh $(T)
 
 probes:

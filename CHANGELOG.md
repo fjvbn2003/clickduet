@@ -7,7 +7,25 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- Read-only `check` with JSON schema 1, Prometheus gauges and per-probe timeouts.
+  See the [operations guide](docs/operations.md) and [two-guest trial](test/results/operations.md).
+- Inspect epochs, Keeper membership, table queues and replica delay.
+  Apply `--strict-boot` to the Quadlet Keeper guard.
+- A per-user operation lock prevents overlapping local changes to the same target.
+
+### Fixed
+
+- Use stable DDL identities behind published ports. Regenerate configs on
+  both nodes in a maintenance window, after draining queued DDL.
+- Refuse a conflicting voter even at equal epoch. Stop recovery if shutdown
+  cannot be confirmed, the peer is older or a volume is busy. Preserve Keeper
+  backups after `down` and user files after failed initial setup.
+- Carry runtime options into systemd units. Mask the image's unused default
+  volume to avoid accumulating anonymous volumes.
+- Publish complete Quadlet files atomically. Check container identity before
+  shutdown. `down` now fails when the runtime cannot confirm a stop.
 
 ## [0.1.0] - 2026-12-14
 

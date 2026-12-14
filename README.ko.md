@@ -1,10 +1,13 @@
 # clickduet
 
-**서버 두 대**만으로 ClickHouse 를 복제 구성으로 운영하는 도구입니다. 세 번째
-노드도, 공유 볼륨도, Kubernetes 도 쓰지 않습니다. 서버마다 컨테이너 두 개를
-Podman 이나 Docker 로 띄우며, 도구는 Python 파일 하나입니다.
+[![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
-[English](README.md)
+[English](README.md) · [빠른 시작](#빠른-시작) · [모니터링과 복구](docs/operations.ko.md) · [통신 단절 실험](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md) · [두 VM 시험 결과](test/results/operations.md)
+
+**다른 서버에 ClickHouse 테이블 복제본을 유지합니다.** 각 서버에
+ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 투표하고
+나머지 하나는 변경을 따라갑니다. 복제 파티션을 비교하고, 승격 시 유실 위험을
+점검하며, 복귀한 서버에만 남은 삽입 데이터를 따로 살펴볼 수 있습니다.
 
 > **먼저 읽어 주십시오.**
 >
@@ -19,9 +22,8 @@ Podman 이나 Docker 로 띄우며, 도구는 Python 파일 하나입니다.
 >   promote 뒤에 옛 lead 가 저절로 다시 뜨면 두 서버가 모두 쓰기를 받습니다.
 >   `status` 가 이를 보여 주고 `rejoin` 과 `salvage` 로 수습하지만, 막아 주는
 >   장치는 없습니다.
-> - 0.1.0 은 **한 대의 기계**(arm64, Docker)에서 두 노드를 컨테이너로 띄워
->   측정했습니다. 실제 서버 두 대, x86_64, Podman 은 **미실측**입니다.
->   [미실측](#미실측) 절을 보십시오.
+> - 기존 성능 수치는 한 장비에서 측정했습니다. 두 Linux VM 사이의 호스트
+>   포트, 분산 DDL과 systemd 재시작도 [별도로 확인했습니다](#배포-검증).
 >
 > 작은 것이라도 세 번째 기계를 구할 수 있다면 Keeper 를 세 대로 구성하십시오.
 > 그것이 공식 구성이고, 사람 없이 절체됩니다.
@@ -101,11 +103,29 @@ CREATE TABLE app.events ON CLUSTER duet (ts DateTime, id UInt64, body String)
 기계에서 `clickduet bundle`, 서버에서 `clickduet load` 를 실행합니다. 장애 대응을
 포함한 전체 순서는 [examples/README.md](examples/README.md) 에 있습니다.
 
+## 운영 상태 확인
+
+설정이 끝나면 주기적인 점검에는 읽기 전용 `check`를 사용합니다.
+Keeper 구성과 epoch, 복제 큐 및 지연을 확인합니다. `status`는 기본적으로 실제 쓰기를 시도합니다.
+
+```sh
+bin/clickduet check --json
+bin/clickduet check --prometheus --max-lag-seconds 59
+```
+
+정상은 종료 코드 0, 이상 감지는 1입니다. 위 기준값은 예시입니다.
+epoch가 다르면 쓰기 요청을 차단하고 양쪽 서버를 확인합니다. 복구 방법을 정하기 전에 Keeper 데이터와 분리된 파트를 보존합니다.
+
+[운영 가이드](docs/operations.ko.md)에서 지표와 복구 순서를 확인하거나
+[Duet Lab](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md)에서
+`./duet-lab run clickhouse --report replay.html`로 임시 노드 두 대의 통신 단절을 재현할 수 있습니다.
+
 ## 명령
 
 | 명령 | 하는 일 |
 |---|---|
 | `up` | 이 노드(서버와 Keeper)를 띄우고 한 쌍에 합류합니다. 그사이 상대가 승격되었으면 lead 는 Keeper 를 띄우지 않습니다. |
+| `check [--json] [--max-lag-seconds N]` | 읽기 전용 복제 상태 점검. `--prometheus` 출력도 지원합니다. |
 | `status` | 역할, epoch, Keeper 구성원, 읽기 전용 테이블, 복제 큐, 그리고 쿼럼 INSERT 한 건의 왕복 시간. 정상이면 0, 아니면 1 로 끝납니다. |
 | `verify` | 두 노드의 복제 테이블을 비교합니다. 같으면 0, 다르면 1, 비교할 수 없으면 2. `--json`. |
 | `promote --accept-data-loss` | lead 를 잃었을 때 follow 에서 실행합니다. 이 노드가 lead 가 됩니다. |
@@ -114,7 +134,7 @@ CREATE TABLE app.events ON CLUSTER duet (ts DateTime, id UInt64, body String)
 | `join` | follow 에서 상대의 복제 테이블을 만듭니다. |
 | `guard` | 이 lead 가 밀려났으면 1 로 끝납니다. systemd 유닛의 `ExecStartPre` 용입니다. |
 | `bundle`, `load` | 이미지와 프로그램을 체크섬이 붙은 파일 하나로 오프라인 호스트에 옮깁니다. |
-| `quadlet` | 이 노드의 Podman Quadlet 유닛을 씁니다. **미실측.** |
+| `quadlet [--strict-boot]` | Podman 유닛을 생성합니다. 엄격 모드에서는 상대를 확인할 수 없을 때 투표 노드의 시작을 막습니다. |
 | `down` | 이 노드의 컨테이너를 지웁니다. 데이터와 설정은 남습니다. |
 | `client`, `keeper` | 이 노드의 `clickhouse-client`, Keeper 네 글자 명령. |
 | `secret`, `version` | 새 공유 비밀값, 버그 보고에 붙일 버전 정보. |
@@ -186,18 +206,21 @@ Code: 242. ... Table is in readonly mode: replica_path=/clickhouse/tables/1/app/
   ([SECURITY.md](SECURITY.md)).
 - 샤드 하나에 복제본 둘입니다. 0.1.0 은 노드 사이에 TLS 를 쓰지 않습니다.
 
+## 배포 검증
+
+2026년 12월 14일(UTC) 서로 다른 워커의 Rocky Linux 9.8 x86_64 KubeVirt VM 두 대에서
+SELinux 강제 모드와 루트리스 Podman 5.8.2를 사용했습니다. 호스트에 공개한 IPv4
+포트를 통해 `ON CLUSTER`로 실행한 `CREATE DATABASE`와 `CREATE TABLE`이 양쪽에서
+완료됐습니다. 통신을 끊으면 두 값이 달라지고, 다시 연결하면 값이 같아지고
+`verify`가 통과했습니다. 양쪽을 사용자 Quadlet 서비스로 전환해 순차 재시작하고,
+상대 서비스를 중지한 상태에서 엄격 모드가 시작을 거부하는지도 확인했습니다.
+
+[검증 기록](test/results/operations.md) · [업그레이드 주의점](docs/operations.ko.md#호스트-포트와-재시작) · [기존 CI 실행](https://github.com/fjvbn2003/clickduet/actions/runs/48927753722)
+
 ## 미실측
 
-- **서로 다른 호스트 두 대.** 특히 두 노드가 게시된 포트로 서로 닿을 때의
-  `CREATE ... ON CLUSTER`. 복제와 도구 자체의 명령은 여기에 기대지 않습니다.
-  이 구성에서 `ON CLUSTER` 가 되지 않으면 한 노드에서 테이블을 만들고 다른
-  노드에서 `clickduet join` 을 실행하십시오.
-- **CI 밖의 x86_64 와 Linux.** CI 는 시나리오와 Keeper 프로브를 GitHub 의
-  ubuntu-24.04 x86_64 러너에서 Docker 28.0.4 와, 러너의 일반 사용자로 돌린
-  Podman 4.9.3 으로 돌리고, 둘 다 모든 검사를 통과합니다(run [48927753722](https://github.com/fjvbn2003/clickduet/actions/runs/48927753722)). amd64 이미지는
-  AVX2(x86-64-v3)가 있는 CPU 가 필요하며, AVX2 가 없는 CPU 는 돌려 보지 않았습니다.
-- **rootful Podman**, SELinux, 호스트 디렉터리 볼륨.
-- **systemd 아래의 Quadlet 유닛과 `guard`.**
+- rootful Podman, 서버나 Keeper 데이터용 호스트 디렉터리
+- 물리 장비 고장, 장거리 통신망, AVX2가 없는 CPU
 - 수십 MB 를 넘는 데이터, 지속 부하, 분리 중의 스키마 변경, 26.8.61.11 이외의
   ClickHouse 버전과 업그레이드.
 

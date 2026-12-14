@@ -1,0 +1,57 @@
+# A write across a broken link
+
+[Evidence in JSON](two-guest.json) · [Operations guide](../../docs/operations.md) · [한국어 운영 가이드](../../docs/operations.ko.md)
+
+On 2026-12-14 UTC we wrote `v1` on A, waited for B to see it,
+interrupted traffic between the guests and wrote `v2` on A. We read
+a row in a ReplicatedMergeTree table from both nodes at every step. Once traffic resumed, the
+last value reached B without a promotion or a repair.
+
+| Link | Read on A | Read on B | Check exit | Report |
+| --- | --- | --- | --- | --- |
+| Connected | `v1` | `v1` | 0 | Healthy |
+| Partitioned | `v2` | `v1` | 1 | `peer_unavailable` |
+| Reconnected | `v2` | `v2` | 0 | Healthy |
+
+A ran the voting Keeper. Both VMs used the same cluster-wide DDL to create the database and table. A local read on B still returned the previous value during the split.
+
+## How we checked
+
+- Two x86-64 KubeVirt guests on separate workers, each with 4 vCPUs and
+  5 GiB provisioned memory, Rocky Linux 9.8, SELinux enforcing and
+  rootless Podman 5.8.2. Both used `docker.io/clickhouse/clickhouse-server:26.8`. The
+  recording includes the container image ID and SHA-256 of the code.
+- A temporary rule inside guest B dropped traffic to and from A.
+  An independent management path stayed available. The observer ran
+  `clickduet check --json --timeout 3` on site A with the pair settings.
+  It waited for each row of the table above, then ran `verify --wait 60`.
+- Prometheus 3.5.0 `promtool check metrics` accepted both the direct
+  `check --prometheus` output and the textfile from `duet-lab collect`.
+
+After verification, `down` succeeded twice on each guest. We checked
+that the container was gone and the named data volume still existed.
+
+This is a functional trial with one writer. Timing includes polling and
+command startup. It cannot establish a loss bound, a latency target or a
+guarantee of convergence after conflicting writes.
+
+## Try the same sequence locally
+
+From [Duet Lab](https://github.com/fjvbn2003/duet-lab), run the following
+with a local Docker engine. The disposable Docker networks reproduce the
+three observations using containers on one machine. See the [differences
+between the two rigs](https://github.com/fjvbn2003/duet-lab/blob/main/docs/validation.md).
+
+```sh
+./duet-lab run clickhouse --json evidence.json --report report.html
+```
+
+### Starting under systemd
+
+On a disposable rootless Podman host, [the Quadlet test](../quadlet.sh)
+moved the pair under systemd and restarted each node. With the peer
+stopped, strict boot prevented the voting Keeper from starting. After
+recovery, `CREATE TABLE ... ON CLUSTER` succeeded and B returned row 42
+inserted on A. An earlier two-guest exercise also checked distributed
+DDL, service restarts and strict boot. These guards cannot fence a host
+that has already started.

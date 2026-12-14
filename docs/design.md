@@ -120,7 +120,10 @@ container.
   reads the peer's state). Both carry a `<secret>`.
 - **Data paths.** Data lives under `/duet` in the containers, a path the image
   does not own, with every path of the stock config that points into
-  `/var/lib/clickhouse` overridden. The processes run as root inside their
+  `/var/lib/clickhouse` overridden. A read-only tmpfs covers the image's
+  default volume so that restarting a Keeper or server with a new container
+  does not accumulate anonymous volumes. Put any extra storage on an explicit
+  persistent mount. The processes run as root inside their
   containers ([SECURITY.md](../SECURITY.md)).
 - **Secrets.** One shared secret file; the cluster secret and the
   part-transfer password are derived from it with HMAC-SHA256. Each node has
@@ -160,17 +163,16 @@ Keeper. If the peer is a lead with an equal or higher epoch, `up` stops a
 Keeper that the runtime's restart policy may already have brought back, and
 exits 1 (s15).
 
-The guard only works when `up` is what starts the node. **The container
-runtime's own restart does not ask anybody**: when the old lead's machine
-boots, both containers come back by themselves and the old lead accepts
-writes again within seconds (s06, s15). `clickduet guard` exists so that a
-systemd unit can run the check before Keeper starts; the Quadlet units that
-`clickduet quadlet` writes do that, and they have not been run.
+A runtime's own restart can bypass the guard (s06, s15). The generated
+Quadlet starts the server first and runs `clickduet guard` before Keeper.
+The guard waits for local SQL readiness. It refuses a peer with the wrong
+identity, a newer epoch or a competing lead at the same epoch.
 
-If the peer cannot be asked, a lead starts its Keeper: refusing would mean
-that the pair cannot come back from a power cut until both servers are up.
-`--strict-boot` chooses the other side of that trade: Keeper stays down until
-the peer answers or the operator passes `--alone`.
+By default a lead can boot when the peer is unreachable. Use
+`up --strict-boot` for a direct start or `quadlet --strict-boot` when
+generating units to require a peer response. `up --alone` overrides this
+requirement for one manually supervised start. Keep external fencing in
+place. See [published ports and restarts](operations.md#published-ports-and-restarts).
 
 ## promote
 
@@ -414,17 +416,10 @@ expect, on 26.8.61.11. None has been reported upstream yet.
 
 ## Not measured
 
-- Two separate hosts. Everything ran on one machine with a container network
-  as the link. In particular, `ON CLUSTER` through published ports.
-- Linux and x86_64 outside CI. The CI runs the scenarios and the probes on
-  GitHub's ubuntu-24.04 x86_64 runners with Docker 28.0.4 and with Podman
-  4.9.3 as the runner's unprivileged user, and they pass
-  ([`0.1.0-x86_64-ci-docker.log`](../test/results/0.1.0-x86_64-ci-docker.log),
-  [`0.1.0-x86_64-ci-podman.log`](../test/results/0.1.0-x86_64-ci-podman.log)).
-  The amd64 image needs a CPU with AVX2 (x86-64-v3); the tool checks for it,
-  and a CPU without it was not tried.
-- Rootful Podman, and SELinux relabeling of host directories.
-- The Quadlet units and `clickduet guard` under systemd.
+Separate Linux guests, SELinux and Quadlet restart behavior are covered by
+[deployment checks](../test/results/operations.md). Outstanding cases include
+
+- A CPU without AVX2, rootful Podman and host directories for the database.
 - Two voting Keepers (the plan's s02): rejected on the argument in the first
   table, not by measurement.
 - Data larger than a few tens of megabytes; long-running load; many tables.

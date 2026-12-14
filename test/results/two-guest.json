@@ -1,0 +1,83 @@
+{
+  "observed_at": "2026-12-14T16:23:42+00:00",
+  "steps": [
+    {
+      "phase": "connected",
+      "elapsed_ms": 1428,
+      "a": "v1",
+      "b": "v1",
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      }
+    },
+    {
+      "phase": "partitioned",
+      "elapsed_ms": 5500,
+      "a": "v2",
+      "b": "v1",
+      "check": {
+        "healthy": false,
+        "metrics": {
+          "local_lead": 1
+        },
+        "nodes": {
+          "local": true,
+          "peer": false
+        },
+        "reasons": [
+          "peer_unavailable"
+        ],
+        "schema": 1,
+        "tool": "clickduet"
+      }
+    },
+    {
+      "phase": "reconnected",
+      "elapsed_ms": 8656,
+      "a": "v2",
+      "b": "v2",
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      }
+    }
+  ],
+  "verified": true,
+  "duration_ms": 11984,
+  "engine": "clickhouse",
+  "tool": "clickduet",
+  "source_sha256": {
+    "bin/clickduet": "dd40a437fc72129eacc55ce19a0fc5b046edb9e718d38bae0a846288186f30ec"
+  },
+  "image_tag": "docker.io/clickhouse/clickhouse-server:26.8",
+  "image_id": "sha256:84ef22ec30b910f04fa91261dd79bebdd803333d2685335b417c4b165e8f350a",
+  "observers": "site A",
+  "promtool": {
+    "version": "3.5.0",
+    "direct": "pass",
+    "collector": "pass"
+  }
+}

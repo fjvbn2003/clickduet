@@ -3,21 +3,12 @@
 This is the order of use. The addresses are documentation addresses:
 `192.0.2.11` is server 1 and `192.0.2.12` is server 2.
 
-**What was measured and what was not.** Every command on this page was run
-and measured with both nodes on one machine: four containers, and a container
-network standing in for the wire between the servers
-([docs/scenarios.md](../docs/scenarios.md)). The layout below, two separate
-hosts with published ports, was **not measured**. Two things in it differ from
-the test rig and deserve your own test before you rely on them:
-
-- Each node's ClickHouse reaches the other through a published port, and its
-  own advertised address is not an address inside its container. Replication
-  and the tool's own commands do not depend on that. `CREATE ... ON CLUSTER`
-  might: ClickHouse runs such a statement only on a host it recognises as
-  itself. If `ON CLUSTER` does not work in your layout, create the table on
-  one node and run `clickduet join` on the other, which copies the definitions
-  of all replicated tables.
-- The firewall. See step 0.
+[The original timings](../docs/scenarios.md) used one machine. A separate
+[two-VM check](../test/results/operations.md) exercised published IPv4 ports,
+including distributed DDL. Verify access through your own firewall and check
+`system.distributed_ddl_queue` on both hosts. If a task times out, inspect
+both schemas before retrying it. [Read the upgrade notes](../docs/operations.md#published-ports-and-restarts)
+before recreating an existing pair.
 
 ## 0. Before you start
 
@@ -194,7 +185,8 @@ Parts the promoted node does not know are moved to `detached/`, never deleted.
 
 To stop a superseded lead from starting its Keeper at boot, start the node
 with `clickduet up` (it asks the peer first), or use the Quadlet units, whose
-Keeper unit runs `clickduet guard` before it starts (not measured).
+Keeper unit runs `clickduet guard` before it starts. Generate the units with
+`clickduet quadlet --strict-boot` to require a peer response on the lead.
 
 ## 9. Changing roles on purpose
 

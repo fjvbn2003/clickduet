@@ -37,6 +37,9 @@ jobs:
       - name: Syntax and ShellCheck
         run: make lint STRICT=1
 
+      - name: Offline regression tests
+        run: make unit
+
   scenarios:
     name: scenarios (${{ matrix.runtime }})
     runs-on: ubuntu-24.04
@@ -68,3 +71,11 @@ jobs:
         run: test/scenarios.sh
       - name: Keeper probes
         run: test/probes/keeper-learner.sh
+      - name: Quadlet handoff and restart
+        if: matrix.runtime == 'podman'
+        run: |
+          if systemctl --user is-active --quiet default.target; then
+            test/quadlet.sh
+          else
+            echo "::notice::No user systemd session on this runner. Quadlet integration skipped."
+          fi

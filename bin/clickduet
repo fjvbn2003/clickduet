@@ -19,8 +19,11 @@ but a container runtime and Python.
 Python 3.6+ standard library only.
 """
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import platform
@@ -101,13 +104,25 @@ def load_state(args, must=True):
 
 
 def write_private(path, text):
-    """Write a file only this user can read, replacing it in one step so a reader never sees half of it."""
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    """Publish complete files only. A failed write leaves the previous inode intact."""
+    parent = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".duet-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        tmp = None
+        directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
 
 
 def save_state(st):
@@ -158,9 +173,31 @@ KEEPER_OFFERS = ("The lead's Keeper offers this node its place again and again, 
                  "the one before: the longer it has run without this node, the longer the wait.")
 
 
+def ddl_name(st, node):
+    """Stable DDL task identity on both sides of a published port."""
+    host = st["hosts"][str(node)]
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        return host
+    return "n%d.clickduet.invalid" % node
+
+
+def ddl_hosts(st):
+    # The advertised IP belongs to the physical host. A container must still
+    # recognize its own queue entries as local without changing the peer's ID.
+    for node in (1, 2):
+        host = st["hosts"][str(node)]
+        alias = ddl_name(st, node)
+        if node == st["node"]:
+            yield "--add-host=%s:127.0.0.1" % alias
+        elif alias != host:
+            yield "--add-host=%s:%s" % (alias, host)
+
+
 def server_xml(st, secret, rejoining=False):
     hosts = st["hosts"]
-    replicas = "".join("<replica><host>%s</host><port>9000</port></replica>" % xml(hosts[str(n)]) for n in (1, 2))
+    replicas = "".join("<replica><host>%s</host><port>9000</port></replica>" % xml(ddl_name(st, n)) for n in (1, 2))
     return """<clickhouse>
   <!-- written by clickduet %(v)s; edits are overwritten by up, promote and rejoin -->
   <logger><level>information</level><console>true</console><log remove="1"/><errorlog remove="1"/></logger>
@@ -195,7 +232,10 @@ def server_xml(st, secret, rejoining=False):
   <!-- {uuid} would need ON CLUSTER for every CREATE; this path also works for a CREATE on one node -->
   <default_replica_path>/clickhouse/tables/{shard}/{database}/{table}</default_replica_path>
   <default_replica_name>{replica}</default_replica_name>
-  <distributed_ddl><path>/clickhouse/task_queue/ddl</path></distributed_ddl>
+  <distributed_ddl>
+    <path>/clickhouse/task_queue/ddl</path>
+    <host_name>%(ddl_host)s</host_name>
+  </distributed_ddl>
   <!-- A replicated table that finds no Keeper when the server starts tries again after this many seconds.
        The server default is 60. Measured: a restarted follow needed 67 s to catch up with the default
        and 6 to 11 s with 5. -->
@@ -204,6 +244,7 @@ def server_xml(st, secret, rejoining=False):
 """ % {"v": VERSION, "d": DATA, "me": xml(hosts[str(st["node"])]), "inter": derive(secret, "interserver"),
        "node": st["node"], "role": st["role"], "epoch": st["epoch"], "keeper": xml(st["name"] + "-keeper"),
        "cluster": CLUSTER, "peer": PEER, "csec": derive(secret, "cluster"), "replicas": replicas,
+       "ddl_host": xml(ddl_name(st, st["node"])),
        "peerhost": xml(hosts[str(peer_id(st))]), "retry": int(st.get("init_retry", 5)),
        "wrong": REJOINING if rejoining else "", "low": LOW_MEMORY if st.get("low_memory") else ""}
 
@@ -372,9 +413,9 @@ def flw(st, cmd, timeout=3):
         return ""
 
 
-def flw_map(st, cmd):
+def flw_map(st, cmd, timeout=3):
     d = {}
-    for line in flw(st, cmd).splitlines():
+    for line in flw(st, cmd, timeout).splitlines():
         p = line.split("\t")
         if len(p) == 2:
             d[p[0]] = p[1]
@@ -421,11 +462,11 @@ def keeper_has_leader(st, timeout=1.5):
         s.close()
 
 
-def keeper_members(st):
+def keeper_members(st, timeout=15):
     """{id: "participant" or "learner"} from Keeper's own view of its cluster, or None without a leader."""
-    if not keeper_has_leader(st):
+    if not keeper_has_leader(st, min(timeout, 1.5)):
         return None
-    rc, out, _ = keeper_cli(st, "get /keeper/config")
+    rc, out, _ = keeper_cli(st, "get /keeper/config", timeout=timeout)
     if rc != 0:
         return None
     m = {}
@@ -483,8 +524,14 @@ def mount(src, dst, ro=False):
     return "%s:%s%s" % (src, dst, ":" + ",".join(opts) if opts else "")
 
 
+# The stock image declares this as a volume. Every persistent path in
+# clickduet is under /duet. Masking the unused default prevents one orphan
+# volume per server or Keeper restart and makes unintended writes fail.
+IMAGE_VOLUME = "--tmpfs=/var/lib/clickhouse:ro"
+
+
 def common_run(st, name, restart):
-    cmd = [st["runtime"], "run", "-d", "--name", name, "--restart", restart]
+    cmd = [st["runtime"], "run", "-d", "--name", name, "--restart", restart, IMAGE_VOLUME]
     for n in st["networks"]:
         cmd += ["--network", n]
     return cmd + list(st.get("run_args") or [])
@@ -498,7 +545,7 @@ def server_cmd(st):
     for p in st["publish"]:
         cmd += ["-p", p]
     c = st["conf"]
-    cmd += list(st.get("server_run_args") or [])
+    cmd += list(ddl_hosts(st)) + list(st.get("server_run_args") or [])
     cmd += ["-v", mount(st["data"], DATA), "-v", mount(c + "/server/config.d", "/etc/clickhouse-server/config.d", True),
             "-v", mount(c + "/server/users.d", "/etc/clickhouse-server/users.d", True),
             "-v", mount(c + "/client", CLIENT_CONF, True)]
@@ -524,14 +571,55 @@ def start(cmd, what):
         die("could not start %s: %s" % (what, err.strip()))
 
 
+def stop_container(runtime, name, grace, remove=True):
+    """Confirm identity and shutdown. An unavailable runtime is not evidence of a stopped node."""
+    def call(*cmd):
+        try:
+            return subprocess.run([runtime] + list(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=grace + 60)
+        except (OSError, subprocess.TimeoutExpired):
+            die("cannot confirm %s stopped. Check %s before continuing" % (name, runtime), 1)
+
+    def inspect(target):
+        p = call("container", "inspect", target)
+        if p.returncode:
+            # Treat a missing name as an idempotent stop only when the runtime
+            # can list its containers and the name really is absent.
+            listing = call("container", "ls", "-a", "--format", "{{.Names}}")
+            if listing.returncode == 0 and name not in listing.stdout.decode("utf-8", "replace").splitlines():
+                return None
+            die("cannot inspect %s. Check the runtime and any systemd unit before continuing" % name, 1)
+        try:
+            info = json.loads(p.stdout.decode())[0]
+            cid = info["Id"]
+            mounts = {m["Destination"] for m in info["Mounts"]}
+            matches = {CLIENT_CONF, DATA} <= mounts or {KEEPER_CONF, KDATA} <= mounts
+            if matches and info["Name"].lstrip("/") == name and re.fullmatch("[a-f0-9]{64}", cid):
+                return cid, info["State"]["Status"]
+        except (ValueError, IndexError, KeyError, TypeError, AttributeError):
+            pass
+        die("cannot confirm %s is a clickduet container. Check its name and mounts" % name, 1)
+
+    current = inspect(name)
+    if not current:
+        return False
+    cid, status = current
+    stopped = ("exited", "stopped", "created", "configured")
+    if status not in stopped:
+        if call("stop", "-t", str(grace), cid).returncode:
+            die("failed to stop %s. Inspect it before continuing" % name, 1)
+        current = inspect(cid)
+        if not current:
+            return True
+        if current[0] != cid or current[1] not in stopped:
+            die("cannot confirm %s stopped. Check its restart policy and any systemd unit" % name, 1)
+    if remove and call("rm", cid).returncode:
+        die("failed to remove %s. Inspect the stopped container and any systemd unit" % name, 1)
+    return True
+
+
 def remove(st, name, grace):
-    """Stop, then remove. `docker rm` has no grace period of its own (-t is podman's)."""
-    rt = st["runtime"]
-    if rt == "docker":
-        run([rt, "stop", "-t", str(grace), name], timeout=grace + 60)
-        run([rt, "rm", "-f", name], timeout=60)
-    else:
-        run([rt, "rm", "-f", "-t", str(grace), name], timeout=grace + 60)
+    stop_container(st["runtime"], name, grace)
 
 
 def ensure_network(st):
@@ -568,14 +656,45 @@ def start_keeper(st, seconds=120, need_leader=True):
     return bool(wait_for(lambda: keeper_serving(st), seconds, 0.3))
 
 
-def backup_keeper(st, tag):
-    """Copy the stopped Keeper container's log and snapshots next to the config. Returns the directory."""
-    dest = os.path.join(st["conf"], "keeper-backup-%s-%s" % (tag, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())))
-    os.makedirs(dest, mode=0o700)
-    rc, _, err = run([st["runtime"], "cp", "%s-keeper:%s/." % (st["name"], KDATA), dest], timeout=600)
-    if rc != 0:
-        die("could not back up the Keeper data (%s); nothing was changed" % err.strip(), 1)
-    return dest
+def stop_for_recovery(st, name, grace):
+    if not stop_container(st["runtime"], name, grace, remove=False):
+        die("cannot confirm that %s stopped. Recovery halted." % name, 1)
+
+
+def remove_stopped(st, name):
+    rc, _, err = run([st["runtime"], "rm", "-v", name], timeout=60)
+    if rc:
+        die("cannot remove the stopped container %s (%s). Recovery halted." % (name, err.strip()), 1)
+
+
+def backup_keeper(st, tag, offline=False):
+    """Keep the log and snapshots even if down already removed the container."""
+    rt, name = st["runtime"], st["name"] + "-keeper"
+    if offline:
+        volume = st["keeper_data"]
+        if volume.startswith("/"):
+            return None   # empty_store moves the entire host directory aside
+        rc, _, err = run([rt, "volume", "inspect", volume], timeout=30)
+        if rc:
+            if "no such volume" in err.lower():
+                return None   # rejoining after loss of both disks
+            die("cannot inspect Keeper volume %s (%s)" % (volume, err.strip()), 1)
+        # This container is never started. No Keeper can write the old log.
+        name = "clickduet-backup-" + secrets.token_hex(8)
+        rc, _, err = run([rt, "create", "--name", name, "--network", "none", "--pull=never",
+                          "-v", mount(volume, KDATA, ro=True), "--entrypoint", BIN, st["image"], "--version"], timeout=60)
+        if rc:
+            die("cannot open the Keeper volume for backup (%s)" % err.strip(), 1)
+    try:
+        dest = tempfile.mkdtemp(prefix="keeper-backup-%s-%s-" % (tag, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())),
+                                dir=st["conf"])
+        rc, _, err = run([rt, "cp", "%s:%s/." % (name, KDATA), dest], timeout=600)
+        if rc:
+            die("could not back up Keeper (%s). Source retained. Incomplete copy in %s." % (err.strip(), dest), 1)
+        return dest
+    finally:
+        if offline:
+            remove_stopped(st, name)
 
 
 def empty_store(st, key):
@@ -591,13 +710,17 @@ def empty_store(st, key):
                 die("could not move %s aside (%s); move it yourself and run the command again" % (src, e), 1)
             return aside
         return None
-    run([st["runtime"], "volume", "rm", "-f", src], timeout=120)
+    # Podman's force flag can also remove *other containers* using this
+    # volume. A busy or inaccessible volume must stop the recovery here.
+    rc, _, err = run([st["runtime"], "volume", "rm", src], timeout=120)
+    if rc and "no such volume" not in err.lower():
+        die("cannot empty volume %s (%s). Check its users before retrying." % (src, err.strip()), 1)
     return None
 
 
 def cpu_check(args):
     """The amd64 image needs x86-64-v3 (AVX2 and friends) according to the image's README; without it the
-    server dies at start with an illegal instruction. Not measured: every test host so far was arm64."""
+    server dies at start with an illegal instruction. The refusal on an incompatible CPU has not been measured."""
     if args.skip_cpu_check or platform.machine() not in ("x86_64", "AMD64"):
         return
     try:
@@ -625,6 +748,8 @@ def new_state(args):
             die("%r is not a host name or address" % h)
     if not args.role or not args.node_id or not args.advertise or not args.peer:
         die("the first `up` of a node needs --node-id, --role, --advertise and --peer")
+    if args.advertise.lower().rstrip(".") == args.peer.lower().rstrip("."):
+        die("--advertise and --peer must identify different servers")
     if not args.secret_file:
         die("--secret-file is required the first time (make one with `clickduet secret`, the same file on both nodes)")
     with open(os.path.expanduser(args.secret_file)) as f:
@@ -660,6 +785,9 @@ def cmd_up(args):
             say("# then: clickduet join --name %s" % args.name)
             return 0
         cpu_check(args)
+        if st["role"] == "follow":
+            # Preserve this requirement if the process dies before contacting the lead.
+            st["needs_lead"] = True
         os.makedirs(st["conf"], mode=0o700, exist_ok=True)
         write_private(os.path.join(st["conf"], "secret"), secret + "\n")
     else:
@@ -678,34 +806,33 @@ def cmd_up(args):
     # and it is how this node asks the peer which of the two is the lead now.
     start_server(st, args.start_timeout)
     peer, why = peer_facts(st, looks=3)
-    if peer and peer["node"] == st["node"]:
-        die("both nodes have id %d; one must be started with --node-id 1 and the other with --node-id 2" % st["node"])
     if st["role"] == "lead":
-        if peer and peer["role"] == "lead" and peer["epoch"] >= st["epoch"]:
-            say("The peer says it is the lead at epoch %d; this node believes it leads at epoch %d." % (peer["epoch"], st["epoch"]))
-            if container_state(st, st["name"] + "-keeper")[0] == "running":
-                # the runtime's restart policy brought the old Keeper back; it serves writes the peer never sees
-                run([st["runtime"], "stop", "-t", "30", st["name"] + "-keeper"], timeout=120)
-                say("Keeper on this node was running for the old epoch and has been stopped.")
-            say("Keeper is NOT running here, so this node's replicated tables are read-only.")
-            say("To make this node follow the peer, run `clickduet rejoin`%s." % ("" if not fresh else " (or start it with --role follow)"))
-            return 1
-        if not peer and args.strict_boot and not args.alone:
-            say("The peer cannot be asked whether it took over (%s)." % why)
-            say("--strict-boot: Keeper was NOT started. If you know the peer is not a lead, run `up` again with --alone.")
+        reason = lead_boot_refusal(st, peer, why, args.strict_boot and not args.alone)
+        if reason:
+            say(reason)
+            keeper = st["name"] + "-keeper"
+            if container_state(st, keeper)[0] == "running":
+                # The runtime may have restarted the old voter before the check.
+                stop_for_recovery(st, keeper, 30)
+                say("Keeper on this node was running and has been stopped.")
+            say("Isolate writers and inspect both nodes before choosing a recovery path.")
             return 1
     else:
+        if peer and peer["node"] != peer_id(st):
+            die("the nodes must have distinct IDs 1 and 2", 1)
         if peer and peer["role"] == "lead":
             if peer["epoch"] != st["epoch"]:
                 if not fresh and peer["epoch"] < st["epoch"]:
                     die("the peer is a lead at epoch %d, older than this node's epoch %d" % (peer["epoch"], st["epoch"]), 1)
                 st["epoch"] = peer["epoch"]
                 write_configs(st)
-        elif fresh:
+            if st.pop("needs_lead", False):
+                save_state(st)
+        elif fresh or st.get("needs_lead"):
             remove(st, st["name"], 60)
-            shutil.rmtree(st["conf"], ignore_errors=True)
             die("a new follow needs the lead to be reachable, to learn the pair's epoch (%s).\n"
-                "  Start the lead first (`up --role lead`)." % (why or "the peer says it is a %s" % peer["role"]), 1)
+                "  Configuration kept. Start the lead first and retry up on this node."
+                % (why or "the peer says it is a %s" % peer["role"]), 1)
     start_keeper(st, need_leader=False)
     return cmd_join(args, st)
 
@@ -823,6 +950,127 @@ def canary(st, timeout):
         return None, SqlError("local", err).short()
     m = re.findall(r"^(\d+\.\d+)\s*$", err, re.M)
     return (float(m[-1]) * 1000 if m else 0.0), None
+
+
+# ---------------------------------------------------------------- read-only monitoring
+
+METRIC_HELP = {
+    "lag_seconds": "Maximum absolute delay across replicated tables in seconds.",
+    "queue_size": "Total replication queue entries across the two nodes.",
+    "local_lead": "Whether this server hosts the voting Keeper.",
+}
+
+
+def gauge(name, description):
+    print("# HELP %s %s" % (name, description))
+    print("# TYPE %s gauge" % name)
+
+
+def check_result(args, nodes, reasons, **metrics):
+    """Only fixed identifiers and numeric measurements may cross this boundary."""
+    tool = "clickduet"
+    reasons = sorted(set(reasons))
+    healthy = not reasons and all(nodes.values())
+    if args.json:
+        print(json.dumps({"schema": 1, "tool": tool, "healthy": healthy, "nodes": nodes,
+                          "reasons": reasons, "metrics": metrics}, sort_keys=True))
+    elif args.prometheus:
+        gauge("duet_healthy", "Whether both probes passed all configured replication checks.")
+        print('duet_healthy{tool="%s"} %d' % (tool, healthy))
+        gauge("duet_node_up", "Whether the node answered the read-only probe.")
+        for node, up in sorted(nodes.items()):
+            print('duet_node_up{tool="%s",node="%s"} %d' % (tool, node, up))
+        if reasons:
+            gauge("duet_fault", "An active fault reported by the replication check.")
+        for reason in reasons:
+            print('duet_fault{tool="%s",reason="%s"} 1' % (tool, reason))
+        for key, value in sorted(metrics.items()):
+            name = "duet_%s_%s" % (tool, key)
+            gauge(name, METRIC_HELP[key])
+            print("%s %s" % (name, value))
+    else:
+        print("HEALTHY" if healthy else "DEGRADED " + " ".join(reasons))
+        if metrics:
+            print(" ".join("%s=%s" % item for item in sorted(metrics.items())))
+    return 0 if healthy else 1
+
+
+def check_limit(value):
+    if not re.fullmatch(r"[0-9]{1,18}", value):
+        raise argparse.ArgumentTypeError("expected a nonnegative integer of at most 18 digits")
+    return int(value)
+
+
+def cmd_check(args):
+    nodes = {"local": False, "peer": False}
+    faults, metrics = [], {}
+    try:
+        st = load_state(args, must=False)
+        if not st or st["name"] != args.name or st["runtime"] not in ("docker", "podman"):
+            return check_result(args, nodes, ["state_unavailable"])
+        if st["node"] not in (1, 2) or st["role"] not in ("lead", "follow") or not isinstance(st["epoch"], int):
+            return check_result(args, nodes, ["state_unavailable"])
+        if not isinstance(st["keeper_port"], int) or not 1 <= st["keeper_port"] <= 65535:
+            return check_result(args, nodes, ["state_unavailable"])
+    except (OSError, KeyError, TypeError, ValueError):
+        return check_result(args, nodes, ["state_unavailable"])
+
+    # Compare both live servers' macros with the on-disk intent. A half-finished
+    # role change can leave the state file newer than the running server.
+    local_sql = "SELECT macro, substitution FROM system.macros"
+    peer_query = "SELECT macro, substitution FROM clusterAllReplicas('{peer}', system.macros)"
+    try:
+        me = macros_of(sql(st, local_sql, timeout=args.timeout))
+        nodes["local"] = bool(me)
+    except (SqlError, OSError, IndexError):
+        me = None
+    if not me:
+        return check_result(args, nodes, ["local_unavailable"])
+    if any(me[key] != st[key] for key in ("node", "role", "epoch")):
+        faults.append("state_mismatch")
+    metrics["local_lead"] = int(me["role"] == "lead")
+    try:
+        peer = macros_of(peer_sql(st, peer_query, timeout=args.timeout))
+        nodes["peer"] = bool(peer)
+    except (SqlError, OSError, IndexError):
+        peer = None
+    if not peer:
+        faults.append("peer_unavailable")
+    else:
+        if {me["node"], peer["node"]} != {1, 2}:
+            faults.append("node_identity")
+        if me["role"] == peer["role"] == "lead":
+            faults.append("split_brain")
+        elif {me["role"], peer["role"]} != {"lead", "follow"}:
+            faults.append("invalid_roles")
+        if me["epoch"] != peer["epoch"]:
+            faults.append("epoch_mismatch")
+
+    members = keeper_members(st, timeout=args.timeout)
+    want = {st["node"]: "participant", peer_id(st): "learner"}
+    if st["role"] == "follow":
+        want = {st["node"]: "learner", peer_id(st): "participant"}
+    if members != want:
+        faults.append("keeper_membership")
+    elif st["role"] == "lead" and flw_map(st, "mntr", args.timeout).get("zk_synced_non_voting_followers") != "1":
+        faults.append("keeper_learner_detached")
+    if members and peer:
+        try:
+            here = replica_summary(sql(st, REPLICAS_Q % "system.replicas", timeout=args.timeout))
+            remote = REPLICAS_Q % "clusterAllReplicas('{peer}', system.replicas)"
+            there = replica_summary(peer_sql(st, remote, timeout=args.timeout))
+            if here["tables"] != there["tables"] or not here["tables"]:
+                faults.append("replica_count")
+            for side, summary in (("local", here), ("peer", there)):
+                if summary["readonly"] or summary["expired"] or summary["active"] < 2:
+                    faults.append(side + "_replicas_unavailable")
+            metrics["queue_size"] = here["queue"] + there["queue"]
+            metrics["lag_seconds"] = max(here["delay"], there["delay"])
+            if metrics["lag_seconds"] > args.max_lag_seconds:
+                faults.append("lag_exceeded")
+        except (SqlError, OSError, IndexError, ValueError):
+            faults.append("replica_stats_unavailable")
+    return check_result(args, nodes, faults, **metrics)
 
 
 def cmd_status(args):
@@ -1058,9 +1306,9 @@ def cmd_promote(args):
         return 1
     t0 = time.time()
     name = st["name"] + "-keeper"
-    run([st["runtime"], "stop", "-t", "30", name], timeout=120)
+    stop_for_recovery(st, name, 30)
     backup = backup_keeper(st, "before-promote-e%d" % st["epoch"])
-    run([st["runtime"], "rm", "-f", name], timeout=60)
+    remove_stopped(st, name)
     old_epoch = st["epoch"]
     st["role"], st["epoch"] = "lead", old_epoch + 1
     write_configs(st, keeper_alone=True)
@@ -1123,10 +1371,14 @@ def cmd_rejoin(args):
         die("the peer is not reachable (%s). `rejoin` makes this node follow the peer, so the peer must be up." % why, 1)
     if peer["role"] != "lead":
         die("the peer says it is a follow (epoch %d). One node must be promoted before the other can rejoin." % peer["epoch"], 1)
-    if st["role"] == "lead" and peer["epoch"] <= st["epoch"]:
-        die("both nodes say lead, and the peer's epoch (%d) is not higher than this node's (%d).\n"
-            "  The node with the higher epoch was promoted last and is the one to keep; run `rejoin` on the other."
+    if peer["node"] != peer_id(st):
+        die("the peer reports the wrong node id. Check the addresses before rejoining.", 1)
+    if peer["epoch"] < st["epoch"]:
+        die("the peer's epoch (%d) is older than this node's (%d). Refusing to rewind this node."
             % (peer["epoch"], st["epoch"]), 1)
+    if st["role"] == "lead" and peer["epoch"] == st["epoch"]:
+        die("both nodes say lead at epoch %d. Isolate the writers and reconcile both copies before rejoining."
+            % st["epoch"], 1)
     if st["role"] == "follow" and peer["epoch"] == st["epoch"] and not args.wipe:
         if wait_for(lambda: (keeper_members(st) or {}).get(st["node"]) == "learner", 10, 0.5):
             say("this node already follows the peer at epoch %d; nothing to do" % st["epoch"])
@@ -1142,19 +1394,20 @@ def cmd_rejoin(args):
     zk_paths = []
     if args.wipe:
         zk_paths = [r[0] for r in peer_sql(st, "SELECT DISTINCT zookeeper_path FROM clusterAllReplicas('{peer}', system.replicas)")]
-    run([st["runtime"], "stop", "-t", "60", st["name"]], timeout=180)
+    stop_for_recovery(st, st["name"], 60)
     kname = st["name"] + "-keeper"
-    backup = None
-    if container_state(st, kname)[0] is not None:
-        run([st["runtime"], "stop", "-t", "30", kname], timeout=120)
-        backup = backup_keeper(st, "before-rejoin-e%d" % st["epoch"])
-        run([st["runtime"], "rm", "-f", kname], timeout=60)
+    offline = container_state(st, kname)[0] is None
+    if not offline:
+        stop_for_recovery(st, kname, 30)
+    backup = backup_keeper(st, "before-rejoin-e%d" % st["epoch"], offline=offline)
+    if not offline:
+        remove_stopped(st, kname)
     aside = empty_store(st, "keeper_data")
     st["role"], st["epoch"] = "follow", peer["epoch"]
     write_configs(st, rejoining=True)
     moved = None
     if args.wipe:
-        run([st["runtime"], "rm", "-f", st["name"]], timeout=60)
+        remove_stopped(st, st["name"])
         moved = empty_store(st, "data")
     start(keeper_cmd(st), "the Keeper container")
     # This Keeper cannot ask to be let in: the lead's Keeper offers it its place, and the longer the lead's
@@ -1348,15 +1601,31 @@ def cmd_salvage(args):
     return 0
 
 
+def lead_boot_refusal(st, peer, why, strict):
+    if not peer:
+        if strict:
+            return "The peer cannot be asked whether it took over (%s). --strict-boot: Keeper was NOT started." % why
+        return None
+    if peer["node"] != peer_id(st) or peer["role"] not in ("lead", "follow") or peer["epoch"] < 1:
+        return "The peer identity, role or epoch is inconsistent. Inspect both servers before starting Keeper."
+    if peer["epoch"] > st["epoch"] or (peer["role"] == "lead" and peer["epoch"] == st["epoch"]):
+        return ("The peer reports %s at epoch %d. This node believes it leads at epoch %d."
+                % (peer["role"], peer["epoch"], st["epoch"]))
+    return None
+
+
 def cmd_guard(args):
-    """For a unit's ExecStartPre: exit 1 when this node believes it leads but the peer was promoted since."""
+    """A systemd dependency on a running container does not imply SQL readiness."""
     st = load_state(args)
-    if st["role"] != "lead" or not server_ready(st):
+    if st["role"] == "follow":
         return 0
-    peer, _ = peer_facts(st, looks=3)
-    if peer and peer["role"] == "lead" and peer["epoch"] > st["epoch"]:
-        say("the peer leads at epoch %d, this node at %d: Keeper must not start here; run `clickduet rejoin`"
-            % (peer["epoch"], st["epoch"]))
+    if st["role"] != "lead" or not wait_for(lambda: server_ready(st), getattr(args, "wait_server", 0), 0.5):
+        say("Cannot check the peer through the local server. Keeper must not start here.")
+        return 1
+    peer, why = peer_facts(st, looks=3)
+    reason = lead_boot_refusal(st, peer, why, getattr(args, "strict_boot", False))
+    if reason:
+        say(reason)
         return 1
     return 0
 
@@ -1459,9 +1728,24 @@ def unit_args(cmd, image):
     return cmd[cmd.index(image) + 1:]
 
 
+def quadlet_args(st, role):
+    # A PodmanArgs line may contain several words. Preserve each configured
+    # argument as one word, even for values containing whitespace.
+    extra = [IMAGE_VOLUME] + list(st.get("run_args") or [])
+    if role == "server":
+        extra.extend(ddl_hosts(st))
+    extra.extend(st.get(role + "_run_args") or [])
+    if any("\n" in arg or "\r" in arg for arg in extra):
+        die("a Quadlet argument cannot span multiple lines")
+    return ["PodmanArgs=" + shlex.quote(arg.replace("%", "%%")) for arg in extra]
+
+
 def cmd_quadlet(args):
-    """Podman Quadlet units for the two containers. NOT MEASURED: written from the Podman documentation and
-    from mariaduet's measured unit; no host with Podman and systemd was available for this version."""
+    """Podman Quadlet units for the two containers."""
+    if not NAME_RE.fullmatch(args.name):
+        die("--name must be a container name")
+    if args.alone:
+        die("--alone is a one-time override for up and cannot be saved in a unit")
     st = load_state(args, must=False)
     if st is None:
         st, secret = new_state(args)
@@ -1469,13 +1753,20 @@ def cmd_quadlet(args):
             os.makedirs(st["conf"], mode=0o700, exist_ok=True)
             write_private(os.path.join(st["conf"], "secret"), secret + "\n")
     if not args.dry_run:
+        if st["runtime"] != "podman":
+            die("Quadlet requires a Podman node. Choose --runtime podman when setting it up.")
         write_configs(st)
+        ensure_network(st)
     c, name = st["conf"], st["name"]
-    me = os.path.abspath(__file__)
+    guard = [sys.executable or "python3", os.path.abspath(__file__), "guard", "--name", name,
+             "--conf", c, "--wait-server", str(args.start_timeout)]
+    if args.strict_boot:
+        guard.append("--strict-boot")
     server = ["# written by clickduet %s" % VERSION, "[Unit]", "Description=clickduet node %d, ClickHouse server" % st["node"],
               "Wants=network-online.target", "After=network-online.target", "", "[Container]",
               "ContainerName=%s" % name, "Image=%s" % st["image"]]
     server += ["Network=%s" % n for n in st["networks"]] + ["PublishPort=%s" % p for p in st["publish"]]
+    server += quadlet_args(st, "server")
     server += ["Volume=%s" % mount(st["data"], DATA),
                "Volume=%s" % mount(c + "/server/config.d", "/etc/clickhouse-server/config.d", True),
                "Volume=%s" % mount(c + "/server/users.d", "/etc/clickhouse-server/users.d", True),
@@ -1491,11 +1782,14 @@ def cmd_quadlet(args):
     keeper += ["Network=%s" % n for n in st["networks"]] + ["PublishPort=127.0.0.1:%d:9181" % st["keeper_port"]]
     if st["raft_bind"] != "none":
         keeper.append("PublishPort=%s%d:%d" % (st["raft_bind"] + ":" if st["raft_bind"] else "", port, port))
+    keeper += quadlet_args(st, "keeper")
     keeper += ["Volume=%s" % mount(st["keeper_data"], KDATA), "Volume=%s" % mount(c + "/keeper", KEEPER_CONF, True),
                "Entrypoint=%s" % BIN, "Exec=%s" % " ".join(unit_args(keeper_cmd(st), st["image"])), "", "[Service]",
                "# do not start a Keeper that leads an old epoch when the peer has been promoted since",
-               "ExecStartPre=%s %s guard --name %s --conf %s" % (sys.executable or "python3", me, name, c),
+               "ExecStartPre=" + " ".join(shlex.quote(arg) for arg in guard),
                "Restart=always", "TimeoutStartSec=300", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target", ""]
+    if any("\n" in line or "\r" in line for line in server + keeper):
+        die("a stored setting spans multiple lines. Check the node configuration")
     out = os.path.expanduser(args.out)
     for fname, text in ((name + ".container", "\n".join(server)), (name + "-keeper.container", "\n".join(keeper))):
         path = os.path.join(out, fname)
@@ -1503,8 +1797,7 @@ def cmd_quadlet(args):
             say("# %s\n%s" % (path, text))
             continue
         os.makedirs(out, exist_ok=True)
-        with open(path, "w") as f:
-            f.write(text)
+        write_private(path, text)
         say("wrote %s" % path)
     if not args.dry_run:
         say("next: systemctl --user daemon-reload && systemctl --user start %s %s-keeper && clickduet join --name %s"
@@ -1567,6 +1860,28 @@ def default_runtime():
     return "podman"
 
 
+@contextlib.contextmanager
+def operation_lock(name):
+    """Serialize local operators. Keep the inode so waiters always lock the same file."""
+    directory = os.path.expanduser("~/.cache/clickduet/locks")
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(directory, digest), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        die("cannot open the operation lock: %s" % e, 1)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            die("busy: another local operation holds this lock. Check its outcome before retrying.", 1)
+        except OSError as e:
+            die("cannot acquire the operation lock: %s" % e, 1)
+        yield
+    finally:
+        os.close(fd)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="clickduet", description=__doc__.split("\n\n")[0])
     ap.add_argument("--version", action="version", version="clickduet " + VERSION)
@@ -1614,7 +1929,7 @@ def main():
     start_opts(p)
     p.set_defaults(fn=cmd_up)
 
-    p = sub.add_parser("quadlet", help="write Podman Quadlet units for this node (not measured)")
+    p = sub.add_parser("quadlet", help="write Podman Quadlet units for this node")
     start_opts(p)
     p.add_argument("--out", default="~/.config/containers/systemd")
     p.set_defaults(fn=cmd_quadlet)
@@ -1628,6 +1943,16 @@ def main():
     p = sub.add_parser("down", help="remove this node's containers (data and config are kept)")
     node(p)
     p.set_defaults(fn=cmd_down)
+
+    p = sub.add_parser("check", help="read-only replication health for monitoring (no canary writes)")
+    node(p)
+    fmt = p.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="one machine-readable report")
+    fmt.add_argument("--prometheus", action="store_true", help="Prometheus text format, including on failure")
+    p.add_argument("--timeout", type=int, default=5, metavar="S", help="timeout per probe in seconds (default 5)")
+    p.add_argument("--max-lag-seconds", type=check_limit, default=59, metavar="N",
+                   help="fail above this largest absolute delay on either node, seconds (default 59)")
+    p.set_defaults(fn=cmd_check)
 
     p = sub.add_parser("status", help="roles, Keeper, read-only tables, and whether a write here reaches the peer")
     node(p)
@@ -1665,6 +1990,8 @@ def main():
 
     p = sub.add_parser("guard", help="exit 1 if this lead was superseded (for a unit's ExecStartPre)")
     node(p)
+    p.add_argument("--wait-server", type=check_limit, default=0, help="wait for local SQL readiness, seconds")
+    p.add_argument("--strict-boot", action="store_true", help="also refuse a lead start when the peer cannot be queried")
     p.set_defaults(fn=cmd_guard)
 
     p = sub.add_parser("bundle", help="write the image and this program into one file for an offline host")
@@ -1700,10 +2027,23 @@ def main():
     p.set_defaults(fn=cmd_secret)
 
     args = ap.parse_args()
+    if args.cmd == "quadlet":
+        for value in vars(args).values():
+            for arg in value if isinstance(value, list) else (value,):
+                if isinstance(arg, str) and ("\r" in arg or "\n" in arg):
+                    ap.error("Quadlet arguments must fit on a single line")
+    if hasattr(args, "name") and not NAME_RE.fullmatch(args.name):
+        ap.error("--name must be a container name")
+    if args.cmd == "check" and not 1 <= args.timeout <= 999:
+        ap.error("check: --timeout must be between 1 and 999 seconds")
     if not args.cmd:
         ap.print_help()
         return 2
     try:
+        if args.cmd in ("up", "down", "quadlet", "promote", "rejoin", "join", "salvage", "guard") and not getattr(args, "dry_run", False):
+            key = args.name
+            with operation_lock(key):
+                return args.fn(args)
         return args.fn(args)
     except SqlError as e:
         die("%s: %s" % (e.where, e.short()))

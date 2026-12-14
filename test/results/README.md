@@ -1,5 +1,7 @@
 # Test results
 
+[Two-guest trial](operations.md) · [Machine-readable evidence](two-guest.json)
+
 The saved output of the runs that the documentation quotes. A number in
 `README.md`, `docs/` or `CHANGELOG.md` should be findable in one of these
 files. The files are the output as it was printed. Nothing was removed from

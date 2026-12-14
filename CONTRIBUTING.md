@@ -27,6 +27,8 @@ Attach the output of `clickduet version`.
 
 ```sh
 make lint                 # python3 -m py_compile, bash -n, and shellcheck if it is installed
+make unit                 # offline checks and guard regressions, no containers
+test/quadlet.sh           # disposable Linux host with rootless Podman and user systemd
 make test                 # all scenarios; Podman, or Docker where there is no Podman
 make test T="s01 s06"     # only these scenarios
 make probes               # the Keeper probes behind the design

@@ -72,6 +72,19 @@ s01() { echo "== s01 normal replication"
   t=$(waitq b "select count() from app.solo" 1) && ok "the same CREATE on the other node joins the same replica path; rows replicate ($t ms)" || bad "one-sided table joined"
   check "status says HEALTHY on the lead" Ma status
   check "status says HEALTHY on the follow" Mb status
+  local report probe_rc anchor
+  anchor=$(q a -q 'select count() from clickduet.canary')
+  report=$(Ma check --json); probe_rc=$?
+  if [ "$probe_rc" = 0 ] && echo "$report" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+sys.exit(0 if r["healthy"] and all(r["nodes"].values()) and not r["reasons"]
+         and r["metrics"]["lag_seconds"] >= 0 else 1)'; then
+    ok "read-only check reports both nodes and lag_seconds"
+  else bad "check --json: $report (rc=$probe_rc)"; fi
+  report=$(Mb check --prometheus); probe_rc=$?
+  [ "$probe_rc" = 0 ] && echo "$report" | grep -Fxq 'duet_healthy{tool="clickduet"} 1' && ok "healthy Prometheus sample" || bad "check --prometheus: $report"
+  [ -n "$anchor" ] && [ "$anchor" = "$(q a -q 'select count() from clickduet.canary')" ] && ok "check did not write a canary" || bad "check changed the canary"
   check "verify says IDENTICAL" Ma verify --wait 30
   echo "  $(Ma verify)"
   echo "  memory after s01: $($CT stats --no-stream --format '{{.Name}} {{.MemUsage}}' cd-a cd-a-keeper cd-b cd-b-keeper | sed 's: / [^ ]*::' | tr '\n' ' ')"
@@ -262,6 +275,14 @@ splitbrain() { # splitbrain merge|nomerge
   running cd-a-keeper && running cd-b-keeper && running cd-a && running cd-b && ok "15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)" || bad "a container stopped after the link came back"
   out=$(Ma status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the old lead says BOTH NODES SAY LEAD (exit 1)" || bad "status on the old lead: $(echo "$out" | tail -2 | tr '\n' ' ')"
   out=$(Mb status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the promoted node says the same" || bad "status on the promoted node"
+  local degraded check_rc
+  degraded=$(Ma check --json); check_rc=$?
+  if [ "$check_rc" = 1 ] && echo "$degraded" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+sys.exit(0 if not r["healthy"] and "split_brain" in r["reasons"] else 1)'; then
+    ok "check reports split_brain"
+  else bad "expected split_brain: $degraded (rc=$check_rc)"; fi
   Ma verify >/dev/null 2>&1; rc=$?; [ $rc != 0 ] && ok "verify does not call the two sides identical (exit $rc)" || bad "verify during split brain said identical"
   echo "  $(Ma verify 2>&1 | tail -2 | tr '\n' ' ' | cut -c1-200)"
   Mb rejoin >/dev/null 2>&1; [ $? = 1 ] && ok "rejoin on the node with the higher epoch refuses" || bad "rejoin on the promoted node did not refuse"
@@ -323,6 +344,9 @@ s14() { echo "== s14 planned change of roles: down on the lead, promote on the f
   t0=$(ms); out=$(Ma rejoin --wait "$REJOIN_WAIT" 2>&1); rc=$?
   [ $rc = 0 ] && ok "rejoin on the old lead: exit 0 after $(( $(ms) - t0 )) ms" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; }
   [ "$(q a -q "select count() from system.detached_parts where database = 'app'")" = 0 ] && ok "nothing was set aside on the old lead (it had been stopped cleanly)" || note "detached parts on the old lead: $(q a -q "select count() from system.detached_parts where database = 'app'")"
+  if find "$WORK/conf-a" -type f -path '*/keeper-backup-before-rejoin-*/*' | grep -q .; then
+    ok "rejoin kept a Keeper backup even after down removed the container"
+  else bad "missing Keeper backup after planned role change"; fi
   [ "$(role_of a)/$(role_of b)/$(epoch_of a)/$(epoch_of b)" = follow/lead/2/2 ] && ok "roles are swapped, both at epoch 2" || bad "state: $(role_of a)/$(role_of b)/$(epoch_of a)/$(epoch_of b)"
   check "status says HEALTHY on the new lead" Mb status
   check "verify says IDENTICAL" Ma verify --wait 60
