@@ -1,5 +1,5 @@
 # clickduet scenarios
-# started:  2026-12-10T19:59:37Z
+# started:  2026-12-14T06:52:39Z
 # tool:     clickduet 0.1.0
 # runtime:  docker, client 29.7.2, server 29.7.2
 # host:     Darwin 25.5.0 arm64, macOS 26.5.2; bash 3.2.57(1)-release; python 3.9.6
@@ -8,25 +8,25 @@
 #           id sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6, linux/arm64, 263468124 B
 #           digest clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
 # server:   ClickHouse 26.8.61.11
-# other containers running on this engine when the run started: 7
+# other containers running on this engine when the run started: 3
 == s01 normal replication
   ok    CREATE ... ON CLUSTER on the lead made the tables on the follow
-  one query through a new client in the container costs (ms): 84 92 97 87 93   median 92
-  ok    INSERT on the lead is on the follow (seen after 88 ms, one client start included)
-  ok    INSERT on the follow is on the lead (seen after 90 ms)
-  ok    1000000 rows in one INSERT on the lead: all on the follow 85 ms after the INSERT returned
-  ok    ALTER ADD COLUMN on the lead reached the follow (87 ms)
-  ok    mutation (ALTER DELETE) started on the follow was applied on the lead (88 ms)
-  ok    mutation (ALTER UPDATE) started on the follow was applied on the lead (95 ms)
-  status canary, one INSERT with insert_quorum = 2, time the server took (ms): from the lead: 50 61 57 60 73 (median 60)   from the follow: 45 48 60 62 65 (median 60)
+  one query through a new client in the container costs (ms): 80 79 78 77 77   median 78
+  ok    INSERT on the lead is on the follow (seen after 84 ms, one client start included)
+  ok    INSERT on the follow is on the lead (seen after 80 ms)
+  ok    1000000 rows in one INSERT on the lead: all on the follow 77 ms after the INSERT returned
+  ok    ALTER ADD COLUMN on the lead reached the follow (83 ms)
+  ok    mutation (ALTER DELETE) started on the follow was applied on the lead (85 ms)
+  ok    mutation (ALTER UPDATE) started on the follow was applied on the lead (80 ms)
+  status canary, one INSERT with insert_quorum = 2, time the server took (ms): from the lead: 66 49 55 50 56 (median 55)   from the follow: 49 41 58 46 50 (median 49)
   ok    a table created on one node only (no ON CLUSTER): verify says it exists only there (exit 1)
-  ok    the same CREATE on the other node joins the same replica path; rows replicate (86 ms)
+  ok    the same CREATE on the other node joins the same replica path; rows replicate (81 ms)
   ok    status says HEALTHY on the lead
   ok    status says HEALTHY on the follow
   ok    verify says IDENTICAL
   IDENTICAL: 3 tables, 1000002 rows
-  memory after s01: cd-a 330.2MiB cd-a-keeper 206.4MiB cd-b 326.9MiB cd-b-keeper 188.6MiB 
-  -- s01 took 29 s
+  memory after s01: cd-a 385.4MiB cd-a-keeper 216.5MiB cd-b 373MiB cd-b-keeper 207MiB 
+  -- s01 took 32 s
 == s13 insert deduplication
   server defaults read from system.settings: ['deduplicate_insert = enable','deduplicate_insert_select = enable_when_possible','async_insert = 1']
   ok    the same 1000-row block sent twice to one replica is stored once
@@ -37,107 +37,107 @@
   with every default (async_insert = 1): the same one-row INSERT ... VALUES sent twice is stored 1 time(s)
   ok    with async_insert = 0 the same one-row INSERT sent twice is stored once
   ok    verify says IDENTICAL
-  -- s13 took 32 s
+  -- s13 took 38 s
 == s03 the follow is killed while the lead takes INSERTs
   ok    the lead accepted all 80 INSERTs (the follow was killed after about 2 s)
   ok    status on the lead says DEGRADED
-  Keeper here voter, Raft port 9234, log index 761, learner in sync;peer UNREACHABLE (no connection: Timeout exceeded while connecting to socket (cd-b:9000, connection timeout 1500 ms)) <--;
-  ok    the follow had caught up 10787 ms after its containers were started again
+  Keeper here voter, Raft port 9234, log index 771, learner in sync;peer UNREACHABLE (no connection: Timeout exceeded while connecting to socket (cd-b:9000, connection timeout 1500 ms)) <--;
+  ok    the follow had caught up 3634 ms after its containers were started again
   ok    all 80 acknowledged rows are on the follow
   ok    verify says IDENTICAL
-  -- s03 took 44 s
+  -- s03 took 40 s
 == s04 the lead is killed: what the follow does
-  run 1: an INSERT on the follow returned an error 5155 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5255 ms after the kill
+  run 1: an INSERT on the follow returned an error 5131 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5225 ms after the kill
          Code: 999. DB::Exception: Received from localhost:9000. Coordination::Exception. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)
-  run 2: an INSERT on the follow returned an error 5121 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5220 ms after the kill
+  run 2: an INSERT on the follow returned an error 5140 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5236 ms after the kill
          Code: 999. DB::Exception: Received from localhost:9000. Coordination::Exception. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)
-  run 3: an INSERT on the follow returned an error 5125 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5225 ms after the kill
+  run 3: an INSERT on the follow returned an error 5139 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5237 ms after the kill
          Code: 999. DB::Exception: Received from localhost:9000. Coordination::Exception. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)
-  run 4: an INSERT on the follow returned an error 4814 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 4926 ms after the kill
+  run 4: an INSERT on the follow returned an error 5151 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5259 ms after the kill
          Code: 999. DB::Exception: Received from localhost:9000. Coordination::Exception. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)
-  run 5: an INSERT on the follow returned an error 5154 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5330 ms after the kill
+  run 5: an INSERT on the follow returned an error 5143 ms after the kill (0 INSERTs were accepted before it); all replicated tables read-only 5243 ms after the kill
          Code: 999. DB::Exception: Received from localhost:9000. Coordination::Exception. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)
   INSERT while read-only (insert_keeper_max_retries = 0): Code: 242. DB::Exception: Received from localhost:9000. DB::Exception: Table is in readonly mode: replica_path=/clickhouse/tables/1/app/w/replicas/n2. (TABLE_IS_READ_ONLY)
   ok    SELECT still answers on the read-only follow (100 rows)
   ok    the error is TABLE_IS_READ_ONLY (code 242)
-  the same INSERT with default insert_keeper_max_retries (20), async_insert = 0: returned after 142825 ms: Code: 242. DB::Exception: Received from localhost:9000. DB::Exception: Table is in readonly mode: replica_path=/clickhouse/tables/1/app/w/replicas/n2. (TABLE_IS_READ_ONLY)
-  the same INSERT with every default (async_insert = 1): returned after 120102 ms: Code: 159. DB::Exception: Received from localhost:9000. DB::Exception: Wait for async insert timeout (120000 ms) exceeded: While executing WaitForAsyncInsert. (TIMEOUT_EXCEEDED)
-  5 runs: error returned to the INSERT after (ms): 5155 5121 5125 4814 5154   median 5125
-  5 runs: all tables read-only after (ms): 5255 5220 5225 4926 5330   median 5225
+  the same INSERT with default insert_keeper_max_retries (20), async_insert = 0: returned after 142817 ms: Code: 242. DB::Exception: Received from localhost:9000. DB::Exception: Table is in readonly mode: replica_path=/clickhouse/tables/1/app/w/replicas/n2. (TABLE_IS_READ_ONLY)
+  the same INSERT with every default (async_insert = 1): returned after 120116 ms: Code: 159. DB::Exception: Received from localhost:9000. DB::Exception: Wait for async insert timeout (120000 ms) exceeded: While executing WaitForAsyncInsert. (TIMEOUT_EXCEEDED)
+  5 runs: error returned to the INSERT after (ms): 5131 5140 5139 5151 5143   median 5140
+  5 runs: all tables read-only after (ms): 5225 5236 5237 5259 5243   median 5237
   ok    after the lead's containers were started again (no promote) the pair is healthy
   ok    verify says IDENTICAL
-  -- s04 took 230 s
+  -- s04 took 241 s
 == s05 the link is cut
-  ok    run 1: the lead accepted 20 of 20 INSERTs while cut off; the follow was read-only 17179 ms after the cut
+  ok    run 1: the lead accepted 20 of 20 INSERTs while cut off; the follow was read-only 17855 ms after the cut
   ok    status on the lead says DEGRADED during the cut
-  ok    status on the follow says DEGRADED during the cut (the command took 7089 ms)
-  follow: Keeper here running, but it has no leader (log index 234) <--;peer UNREACHABLE (no connection: Timeout exceeded while connecting to socket (cd-a:9000, connection timeout 1500 ms)) <--;replicated tables here 3, read-only 3 <--;
+  ok    status on the follow says DEGRADED during the cut (the command took 13110 ms)
+  follow: Keeper here DOWN <--;peer UNREACHABLE (no connection: Timeout exceeded while connecting to socket (cd-a:9000, connection timeout 1500 ms)) <--;replicated tables here 3, read-only 3 <--;
   ok    verify cannot compare while the peer is unreachable (exit 2)
-  ok    run 1: link back: the follow writable again after 674 ms, caught up (20 rows) after 2169 ms
-  ok    run 2: the lead accepted 20 of 20 INSERTs while cut off; the follow was read-only 29971 ms after the cut
-  ok    run 2: link back: the follow writable again after 467 ms, caught up (20 rows) after 1925 ms
-  ok    run 3: the lead accepted 20 of 20 INSERTs while cut off; the follow was read-only 29911 ms after the cut
-  ok    run 3: link back: the follow writable again after 243 ms, caught up (20 rows) after 2543 ms
-  3 runs: follow read-only after the cut (ms): 17179 29971 29911   median 29911
-  3 runs: follow writable again after the link came back (ms): 674 467 243   median 467
+  ok    run 1: link back: the follow writable again after 1132 ms, caught up (20 rows) after 3066 ms
+  ok    run 2: the lead accepted 20 of 20 INSERTs while cut off; the follow was read-only 29944 ms after the cut
+  ok    run 2: link back: the follow writable again after 367 ms, caught up (20 rows) after 2278 ms
+  ok    run 3: the lead accepted 20 of 20 INSERTs while cut off; the follow was read-only 30051 ms after the cut
+  ok    run 3: link back: the follow writable again after 2029 ms, caught up (20 rows) after 3944 ms
+  3 runs: follow read-only after the cut (ms): 17855 29944 30051   median 29944
+  3 runs: follow writable again after the link came back (ms): 1132 367 2029   median 1132
   ok    verify says IDENTICAL
-  -- s05 took 129 s
+  -- s05 took 146 s
 == s06-s09 the lead is killed under load; promote; old lead returns; rejoin; salvage (3 runs)
-  ok    run 1 s06: promote on the follow: exit 0 after 21283 ms (Keeper force-recovered in 12.0 s)
-  run 1 s06: 4 clients sent single-row INSERTs to the lead for 5 s; 172 were acknowledged before the kill. On the promoted node 0 of them are missing; 1 part(s) are recorded in Keeper but were never fetched
+  ok    run 1 s06: promote on the follow: exit 0 after 25491 ms (Keeper force-recovered in 12.5 s)
+  run 1 s06: 4 clients sent single-row INSERTs to the lead for 5 s; 180 were acknowledged before the kill. On the promoted node 0 of them are missing; 0 part(s) are recorded in Keeper but were never fetched
   ok    run 1 s06: the promoted node accepts INSERTs
   ok    run 1 s07: a block the old lead had stored, sent again to the promoted node, is still deduplicated
-  run 1 s08: the old lead came back by itself and accepted an INSERT 5802 ms later (nothing fences it)
+  run 1 s08: the old lead came back by itself and accepted an INSERT 5709 ms later (nothing fences it)
   ok    run 1 s08: both Keepers still run with the old lead back (Raft ports 9234 and 9235)
-  ok    run 1 s08: rejoin on the old lead: exit 0 after 28875 ms
-         Keeper joined after 27.1 s; replication queues empty after 28.4 s
-  run 1 s08: after the rejoin 0 of the 172 acknowledged rows are missing on the promoted node; the old lead set 1 part(s) aside
+  ok    run 1 s08: rejoin on the old lead: exit 0 after 16280 ms
+         Keeper joined after 14.7 s; replication queues empty after 15.8 s
+  run 1 s08: after the rejoin 0 of the 180 acknowledged rows are missing on the promoted node; the old lead set 2 part(s) aside
   ok    run 1 s08: verify says IDENTICAL after the rejoin
   ok    run 1 s08: roles are now follow (old lead) and lead
-         app.w: 1 row(s) in 1 detached part(s); 1 of them are not in the table now
+         app.w: 181 row(s) in 2 detached part(s); 1 of them are not in the table now
   ok    run 1 s09: salvage --apply: exit 0
   ok    run 1 s09: a second salvage finds nothing left to insert
-  ok    run 1 s09: in the end all 172 acknowledged rows are on both nodes, 0 duplicate ids, and the row the stale old lead took is there 1 time(s)
+  ok    run 1 s09: in the end all 180 acknowledged rows are on both nodes, 0 duplicate ids, and the row the stale old lead took is there 1 time(s)
   ok    run 1: verify says IDENTICAL
   ok    run 1: status says HEALTHY
-  ok    run 2 s06: promote on the follow: exit 0 after 20551 ms (Keeper force-recovered in 12.0 s)
-  run 2 s06: 4 clients sent single-row INSERTs to the lead for 5 s; 151 were acknowledged before the kill. On the promoted node 2 of them are missing; 3 part(s) are recorded in Keeper but were never fetched
+  ok    run 2 s06: promote on the follow: exit 0 after 25712 ms (Keeper force-recovered in 12.5 s)
+  run 2 s06: 4 clients sent single-row INSERTs to the lead for 5 s; 180 were acknowledged before the kill. On the promoted node 0 of them are missing; 2 part(s) are recorded in Keeper but were never fetched
   ok    run 2 s06: the promoted node accepts INSERTs
   ok    run 2 s07: a block the old lead had stored, sent again to the promoted node, is still deduplicated
-  run 2 s08: the old lead came back by itself and accepted an INSERT 5970 ms later (nothing fences it)
+  run 2 s08: the old lead came back by itself and accepted an INSERT 5672 ms later (nothing fences it)
   ok    run 2 s08: both Keepers still run with the old lead back (Raft ports 9234 and 9235)
-  ok    run 2 s08: rejoin on the old lead: exit 0 after 29376 ms
-         Keeper joined after 27.7 s; replication queues empty after 28.9 s
-  run 2 s08: after the rejoin 0 of the 151 acknowledged rows are missing on the promoted node; the old lead set 2 part(s) aside
+  ok    run 2 s08: rejoin on the old lead: exit 0 after 29414 ms
+         Keeper joined after 27.9 s; replication queues empty after 29.0 s
+  run 2 s08: after the rejoin 0 of the 180 acknowledged rows are missing on the promoted node; the old lead set 3 part(s) aside
   ok    run 2 s08: verify says IDENTICAL after the rejoin
   ok    run 2 s08: roles are now follow (old lead) and lead
-         app.w: 150 row(s) in 2 detached part(s); 1 of them are not in the table now
+         app.w: 3 row(s) in 3 detached part(s); 3 of them are not in the table now
   ok    run 2 s09: salvage --apply: exit 0
   ok    run 2 s09: a second salvage finds nothing left to insert
-  ok    run 2 s09: in the end all 151 acknowledged rows are on both nodes, 0 duplicate ids, and the row the stale old lead took is there 1 time(s)
+  ok    run 2 s09: in the end all 180 acknowledged rows are on both nodes, 0 duplicate ids, and the row the stale old lead took is there 1 time(s)
   ok    run 2: verify says IDENTICAL
   ok    run 2: status says HEALTHY
-  ok    run 3 s06: promote on the follow: exit 0 after 20460 ms (Keeper force-recovered in 12.2 s)
-  run 3 s06: 4 clients sent single-row INSERTs to the lead for 5 s; 155 were acknowledged before the kill. On the promoted node 4 of them are missing; 4 part(s) are recorded in Keeper but were never fetched
+  ok    run 3 s06: promote on the follow: exit 0 after 25652 ms (Keeper force-recovered in 13.0 s)
+  run 3 s06: 4 clients sent single-row INSERTs to the lead for 5 s; 179 were acknowledged before the kill. On the promoted node 3 of them are missing; 3 part(s) are recorded in Keeper but were never fetched
   ok    run 3 s06: the promoted node accepts INSERTs
   ok    run 3 s07: a block the old lead had stored, sent again to the promoted node, is still deduplicated
-  run 3 s08: the old lead came back by itself and accepted an INSERT 5785 ms later (nothing fences it)
+  run 3 s08: the old lead came back by itself and accepted an INSERT 5694 ms later (nothing fences it)
   ok    run 3 s08: both Keepers still run with the old lead back (Raft ports 9234 and 9235)
-  ok    run 3 s08: rejoin on the old lead: exit 0 after 29706 ms
-         Keeper joined after 27.8 s; replication queues empty after 29.2 s
-  run 3 s08: after the rejoin 0 of the 155 acknowledged rows are missing on the promoted node; the old lead set 2 part(s) aside
+  ok    run 3 s08: rejoin on the old lead: exit 0 after 29767 ms
+         Keeper joined after 28.3 s; replication queues empty after 29.3 s
+  run 3 s08: after the rejoin 0 of the 179 acknowledged rows are missing on the promoted node; the old lead set 3 part(s) aside
   ok    run 3 s08: verify says IDENTICAL after the rejoin
   ok    run 3 s08: roles are now follow (old lead) and lead
-         app.w: 156 row(s) in 2 detached part(s); 1 of them are not in the table now
+         app.w: 181 row(s) in 3 detached part(s); 2 of them are not in the table now
   ok    run 3 s09: salvage --apply: exit 0
   ok    run 3 s09: a second salvage finds nothing left to insert
-  ok    run 3 s09: in the end all 155 acknowledged rows are on both nodes, 0 duplicate ids, and the row the stale old lead took is there 1 time(s)
+  ok    run 3 s09: in the end all 179 acknowledged rows are on both nodes, 0 duplicate ids, and the row the stale old lead took is there 1 time(s)
   ok    run 3: verify says IDENTICAL
   ok    run 3: status says HEALTHY
-  3 runs: promote, command start to exit 0 (ms): 21283 20551 20460   median 20551
-  3 runs: of which Keeper force recovery (s): 12.0 12.0 12.2
-  3 runs: rejoin, command start to exit (ms): 28875 29376 29706   median 29376
-  -- s06 took 315 s
+  3 runs: promote, command start to exit 0 (ms): 25491 25712 25652   median 25652
+  3 runs: of which Keeper force recovery (s): 12.5 12.5 13.0
+  3 runs: rejoin, command start to exit (ms): 16280 29414 29767   median 29414
+  -- s06 took 330 s
 == s10 split brain: the link is cut and the follow is promoted
 -- the old lead only inserts during the split
   ok    the follow cannot tell a cut link from a dead lead: promote went through without --force
@@ -175,33 +175,33 @@
   after salvage --apply (exit 0): rows by origin A=[a/50 b/50 pre/50] B=[a/50 b/50 pre/50]
   ok    salvage --apply brought the 50 rows back on both nodes: 150 rows, 0 duplicate ids
   ok    verify says IDENTICAL
-  -- s10 took 236 s
+  -- s10 took 255 s
 == s11 the follow is away while the lead writes and merges
   on the lead while the follow was away: 20 INSERTs of 50000 rows, then OPTIMIZE FINAL; active parts now 1
-  ok    the follow had all 1000000 rows 5586 ms after its containers were started; queues empty after 7063 ms
+  ok    the follow had all 1000000 rows 5590 ms after its containers were started; queues empty after 7072 ms
   parts the follow handled for app.t: 1 fetched, 0 merged locally
   ok    verify says IDENTICAL
   IDENTICAL: 2 tables, 1000000 rows
-  -- s11 took 29 s
+  -- s11 took 33 s
 == s12 the follow loses its disks and comes back empty
-  ok    rejoin --wipe on the empty follow: exit 0 after 5399 ms
-         Keeper joined after 2.1 s; replication queues empty after 4.3 s; 2 table(s) created from the peer's definitions
+  ok    rejoin --wipe on the empty follow: exit 0 after 5248 ms
+         Keeper joined after 2.0 s; replication queues empty after 4.2 s; 2 table(s) created from the peer's definitions
   ok    the follow has all 2000000 rows again (15.62 MiB)
   ok    status says HEALTHY
   ok    verify says IDENTICAL
-  -- s12 took 54 s
+  -- s12 took 57 s
 == s14 planned change of roles: down on the lead, promote on the follow, rejoin
   ok    promote refuses while the lead answers (no --force)
-  ok    down on the lead took 29439 ms, promote on the follow 20160 ms: no node accepted writes for 49603 ms
+  ok    down on the lead took 29422 ms, promote on the follow 25609 ms: no node accepted writes for 55035 ms
   ok    the new lead has all 100000 rows
-  ok    rejoin on the old lead: exit 0 after 12714 ms
+  ok    rejoin on the old lead: exit 0 after 11642 ms
   ok    nothing was set aside on the old lead (it had been stopped cleanly)
   ok    roles are swapped, both at epoch 2
   ok    status says HEALTHY on the new lead
   ok    verify says IDENTICAL
-  -- s14 took 84 s
+  -- s14 took 93 s
 == s15 a superseded lead is started again; strict boot
-  the runtime restarted the old lead's containers; it accepted an INSERT after 5762 ms
+  the runtime restarted the old lead's containers; it accepted an INSERT after 5611 ms
   ok    up on the old lead sees the peer's higher epoch, stops the stale Keeper and exits 1
   ok    the old lead's tables are read-only afterwards
   ok    guard exits 1 on the superseded lead
@@ -210,30 +210,39 @@
   ok    the row the stale lead had taken is on both nodes after salvage --apply
   ok    verify says IDENTICAL
   ok    up --strict-boot on a lead whose peer does not answer leaves Keeper down (exit 1)
-  ok    up --strict-boot --alone starts Keeper; the lead accepted an INSERT 4609 ms after the command returned
-  -- s15 took 84 s
+  ok    up --strict-boot --alone starts Keeper; the lead accepted an INSERT 1032 ms after the command returned
+  -- s15 took 106 s
+== s20 the old lead returns long after the promote
+  the old lead stays away for 150 s. With Keeper's default of 20 tries the promoted Keeper stops offering it its place after about 80 s.
+  the promoted Keeper's last line about it, 150 s after the promote:
+         2026.12.14 07:18:47.687886 [ 44 ] {} <Information> KeeperServer: Update was not accepted (try 30), backing off for 15000ms
+  ok    rejoin on the old lead 150 s after the promote: exit 0 after 18839 ms
+         Keeper joined after 17.4 s; replication queues empty after 18.4 s
+  ok    the old lead has the 50 rows that were written while it was away
+  ok    verify says IDENTICAL
+  -- s20 took 223 s
 == s16 ON CLUSTER DDL while one node is down
-  CREATE ... ON CLUSTER with distributed_ddl_task_timeout = 15 (default 180): exit 159 after 16068 ms
+  CREATE ... ON CLUSTER with distributed_ddl_task_timeout = 15 (default 180): exit 159 after 15144 ms
          Code: 159. DB::Exception: Received from localhost:9000. DB::Exception: Distributed DDL task /clickhouse/task_queue/ddl/query-0000000003 is not finished on 1 of 2 hosts (0 of them are currently executing the task, 0 are inactive). They are going to execute the query in background. Was waiting for 15.
   ok    the table exists on the node that is up although the statement reported a timeout
-  ok    the node that was down ran the queued CREATE 5697 ms after its containers started
-  -- s16 took 35 s
+  ok    the node that was down ran the queued CREATE 734 ms after its containers started
+  -- s16 took 40 s
 == s17 insert_quorum = 2
   ok    with both nodes up a quorum INSERT succeeds and the row is on both
-  ok    with the follow down a quorum INSERT fails (exit 63 after 5127 ms)
+  ok    with the follow down a quorum INSERT fails (exit 63 after 5130 ms)
          Code: 319. DB::Exception: Received from localhost:9000. DB::Exception: Unknown quorum status. The data was inserted in the local replica but we could not verify quorum. Reason: Timeout while waiting for quorum. (UNKNOWN_STATUS_OF_INSERT)
   the row of the failed quorum INSERT is on the lead 1 time(s)
   ok    an INSERT without insert_quorum still succeeds on the lead
-  -- s17 took 21 s
+  -- s17 took 25 s
 == s19 bundle and load (offline hosts); Quadlet unit text
-  ok    bundle wrote 266833920 bytes in 3905 ms
+  ok    bundle wrote 266833920 bytes in 3644 ms
          wrote WORK/bundle.tar (266833920 bytes): docker.io/clickhouse/clickhouse-server:26.8 linux/arm64, image id sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6, clickduet 0.1.0
-         sha256 791bedefca81a49e247e6ed21f2529c6fd58ab8bcb632706286cf2457ef1e79c
+         sha256 57c845e75f4aae96bec85a4bc3f5f16ce09ac60070fdc4450662119d5c91a977
   ok    load refuses a bundle with 1 MiB overwritten (checksum mismatch)
-  ok    load: exit 0 after 3698 ms, the image id is the one that was bundled
+  ok    load: exit 0 after 3034 ms, the image id is the one that was bundled
   ok    the program carried in the bundle is byte-identical and runs
   ok    a container from the loaded image runs with no network
   ok    quadlet --dry-run prints two units, the Keeper one with the guard (text only: NOT run under systemd)
-  -- s19 took 10 s
-== 132 ok, 0 failed, 1339 s wall time
+  -- s19 took 9 s
+== 135 ok, 0 failed, 1676 s wall time
 exit=0

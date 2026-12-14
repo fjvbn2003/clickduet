@@ -24,8 +24,9 @@ D="$WORK/probe"
 P1=${CLICKDUET_PROBE_PORT_1:-19281}; P2=${CLICKDUET_PROBE_PORT_2:-19282}
 # Each Keeper keeps one address for the whole probe, as two real servers do. Without a fixed
 # address the emptied old voter of p6 never joined on the Podman runner (0 of 80 znodes after 71 s;
-# on the Docker runner it had them all after 8 s). p6 is created again under the same name, and the
-# runtime chooses its address; p6 prints what the runtime does with an address that is not fixed.
+# on the Docker runner it had them all after 8 s): p6 creates it again under the same name, and
+# Podman 4.9.3 gave the new container the next free address while Docker 28.0.4 and 29.7.2 gave the
+# old one back (p6 prints what the runtime does with an address that is not fixed).
 PROBE_SUBNET=10.97.1.0/24
 kip() { echo "10.97.1.1$1"; }
 

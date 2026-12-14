@@ -1,12 +1,12 @@
 # clickduet Keeper probes (s00)
-# started:  2026-12-10T19:56:08Z
+# started:  2026-12-14T07:20:36Z
 # tool:     clickduet 0.1.0
 # runtime:  docker 29.7.2
 # host:     Darwin 25.5.0 arm64; bash 3.2.57(1)-release
 # image:    docker.io/clickhouse/clickhouse-server:26.8, id sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
 # keeper:   ClickHouse keeper version 26.8.61.11 (official build).
 == p1 a voter and a learner
-  pair up and 40 znodes on both after 6386 ms
+  pair up and 40 znodes on both after 5050 ms
   k1: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1]; last_log_idx=134 last_committed_log_idx=134 
   k2: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1]; last_log_idx=136 last_committed_log_idx=136 
   ok    /keeper/config lists server 1 as participant and server 2 as learner
@@ -14,37 +14,37 @@
   ok    a write sent to the learner is forwarded and visible on the voter
 == p2 the voter is killed
   12 s later, learner: ruok [imok], zk_server_state [standalone]
-  a client session on the learner: the client program gave up after 15148 ms: Coordination::Exception: All connection tries failed while connecting to ZooKeeper. nodes: 127.0.0.1:9181
-         Code: 209. DB::NetException: Timeout exceeded while reading from socket (peer: 127.0.0.1:9181, local: 127.0.0.1:58568, 5000 ms): while receiving handshake from ZooKeeper. (SOCKET_TIMEOUT) (version 26.
+  a client session on the learner: the client program gave up after 15138 ms: Coordination::Exception: All connection tries failed while connecting to ZooKeeper. nodes: 127.0.0.1:9181
+         Code: 209. DB::NetException: Timeout exceeded while reading from socket (peer: 127.0.0.1:9181, local: 127.0.0.1:34508, 5000 ms): while receiving handshake from ZooKeeper. (SOCKET_TIMEOUT) (version 26.
   ok    the learner alone answers four-letter commands and serves no session
 == p3 restart the learner as the only server in raft_configuration, WITHOUT --force-recovery
-  stopping the learner that has no leader (SIGTERM, up to 30 s of grace) took 304 ms
+  stopping the learner that has no leader (SIGTERM, up to 30 s of grace) took 240 ms
   ok    not writable within 25 s: a config change alone does not make the learner a voter
     k2: container running, exit 0; ruok []; zk_server_state []; members []; 
 == p4 the same config WITH --force-recovery (3 runs from the same state)
-  run 1: writable 2443 ms after the container was started; znodes kept: 41 of 41
-  run 2: writable 2214 ms after the container was started; znodes kept: 40 of 40
-  run 3: writable 1629 ms after the container was started; znodes kept: 40 of 40
-  3 runs (ms): 2443 2214 1629   median 2214
+  run 1: writable 2368 ms after the container was started; znodes kept: 41 of 41
+  run 2: writable 2333 ms after the container was started; znodes kept: 40 of 40
+  run 3: writable 1776 ms after the container was started; znodes kept: 40 of 40
+  3 runs (ms): 2368 2333 1776   median 2333
   ok    force recovery turns the learner into the only voter and keeps its data
-  ok    restarted without the flag it is still the only voter (writable 2119 ms after the start)
+  ok    restarted without the flag it is still the only voter (writable 1943 ms after the start)
 == p5 (same) the old voter returns; the promoted Keeper listens on Raft port 9234
   promoted Keeper: 60 znodes (40 before the kill, 20 after)
   20 s after the old voter (old data, old config, Raft port 9234) was started:
-  k1: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1]; last_log_idx=139 last_committed_log_idx=139 
+  k1: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1]; last_log_idx=138 last_committed_log_idx=138 
   k2: container exited, exit 133; ruok [(no answer: [Errno 61] Connection refused)]; zk_server_state []; members []; 
   ok    same: reproduced: the promoted Keeper exited (exit code 133) when the old voter came back
-    k2: 2026.12.10 19:58:16.628071 [ 32 ] {} <Information> RaftInstance: rollback logs: 134 - 206, commit idx req 134, quick 206, sm 206, num log entries 1, current count 0
-    k2: 2026.12.10 19:58:16.628077 [ 32 ] {} <Warning> RaftInstance: rollback quick commit index from 206 to 133
-    k2: 2026.12.10 19:58:16.628079 [ 32 ] {} <Error> RaftInstance: rollback sm commit index from 206 to 133, it shouldn't happen and may indicate data loss
-    k2: 2026.12.10 19:58:16.628479 [ 32 ] {} <Error> RaftInstance: session 1 failed to process request message due to error: Trying to rollback invalid ZXID (134). It should be the last preprocessed.
-    k1: 2026.12.10 19:58:15.532703 [ 24 ] {} <Information> RaftInstance: [BECOME LEADER] appended new config at 133
-    k1: 2026.12.10 19:58:15.537105 [ 30 ] {} <Information> RaftInstance: [BECOME FOLLOWER] term 3
+    k2: 2026.12.14 07:22:44.340725 [ 45 ] {} <Information> RaftInstance: rollback logs: 134 - 206, commit idx req 134, quick 206, sm 206, num log entries 1, current count 0
+    k2: 2026.12.14 07:22:44.340727 [ 45 ] {} <Warning> RaftInstance: rollback quick commit index from 206 to 133
+    k2: 2026.12.14 07:22:44.340728 [ 45 ] {} <Error> RaftInstance: rollback sm commit index from 206 to 133, it shouldn't happen and may indicate data loss
+    k2: 2026.12.14 07:22:44.340923 [ 45 ] {} <Error> RaftInstance: session 1 failed to process request message due to error: Trying to rollback invalid ZXID (134). It should be the last preprocessed.
+    k1: 2026.12.14 07:22:42.334464 [ 25 ] {} <Information> RaftInstance: [BECOME LEADER] appended new config at 133
+    k1: 2026.12.14 07:22:42.340092 [ 33 ] {} <Information> RaftInstance: [BECOME FOLLOWER] term 3
 == p5 (newport) the old voter returns; the promoted Keeper listens on Raft port 9235
   promoted Keeper: 60 znodes (40 before the kill, 20 after)
 == p6 the promoted Keeper's config now also lists the absent old voter as learner (edited while it runs)
   members: [server.2=cdp-k2:9235;participant;1]
-  20 writes with the learner listed but absent: 1436 ms (20 client starts)
+  20 writes with the learner listed but absent: 1393 ms (20 client starts)
   ok    an absent pre-registered learner does not block writes
   20 s after the old voter (old data, old config, Raft port 9234) was started:
   k1: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.1=cdp-k1:9234;participant;1 server.2=cdp-k2:9234;learner;1]; last_log_idx=135 last_committed_log_idx=135 
@@ -53,9 +53,11 @@
   old voter's log:   19      {} <Warning> RaftInstance: peer (2) response error: failed to connect to peer 2, cdp-k2:9234, error 111, Connection refused
   the old voter still serves its own stale copy: a write on it was accepted; it has 41 znodes
 -- p6 the old voter is emptied and started as learner 1 on port 9235; nothing is done on the promoted Keeper
-  ok    the emptied old voter had all 80 znodes 8257 ms after it was started
+  without a fixed address a container removed and created again on this network got: 10.97.1.2, then 10.97.1.2
+  ok    the emptied old voter had all 80 znodes 8029 ms after it was started
+  addresses: k1 10.97.1.11, k2 10.97.1.12
   k1: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.2=cdp-k2:9235;participant;1 server.1=cdp-k1:9235;learner;1]; last_log_idx=282 last_committed_log_idx=282 
   k2: container running, exit 0; ruok [imok]; zk_server_state [standalone]; members [server.2=cdp-k2:9235;participant;1 server.1=cdp-k1:9235;learner;1]; last_log_idx=284 last_committed_log_idx=284 
   promoted Keeper mntr: zk_followers=0 zk_synced_followers=0 zk_synced_non_voting_followers=1 
-== 10 ok, 0 failed, 206 s wall time
+== 10 ok, 0 failed, 204 s wall time
 exit=0

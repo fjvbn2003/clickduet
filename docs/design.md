@@ -47,10 +47,10 @@ Results: [test/results/](../test/results/), the `probes-*` files.
 | p1 | Does a voter with one learner serve, and can a client write through the learner? | Yes. `/keeper/config` lists `participant` and `learner`. A write sent to the learner is forwarded to the voter. |
 | p2 | What does the learner do alone? | It answers four-letter commands and accepts TCP connections, and never completes a client handshake. |
 | p3 | Restart the learner with itself as the only server in the config? | Not enough. It did not accept a write within 25 s. |
-| p4 | The same with `--force-recovery`? | **Yes.** Writable 1.6 to 2.5 s after the container started (two runs of 3; medians 2214 and 2457 ms), with all znodes. Restarted without the flag it stays the only voter. |
+| p4 | The same with `--force-recovery`? | **Yes.** Writable 1.6 to 2.4 s after the container started (two runs of 3; medians 2333 and 1619 ms), with all znodes. Restarted without the flag it stays the only voter. |
 | p5 same | The old voter returns while the promoted Keeper still listens on the old Raft port | **The promoted Keeper dies** (exit code 133), see below. |
 | p5 newport | The same, the promoted Keeper on another Raft port | The promoted Keeper is untouched. The old voter logs `Connection refused`. |
-| p6 | Can the promoted Keeper list the absent old voter as its learner in advance? Does an emptied old voter then join by itself? | Yes and yes. Writes do not wait for the absent learner. The emptied old voter had every znode 8.3 s after it started (8257 and 8322 ms), with no step on the promoted side. |
+| p6 | Can the promoted Keeper list the absent old voter as its learner in advance? Does an emptied old voter then join by itself? | Yes and yes. Writes do not wait for the absent learner. The emptied old voter had every znode 2 to 8 s after it started (8029 and 2027 ms), with no step on the promoted side. |
 
 So design A stands: one voter, one learner, and `promote` is a force recovery
 of the learner.
@@ -129,7 +129,7 @@ container.
 The server config also sets `merge_tree.initialization_retry_period` to 5 s
 (`--init-retry`). With the default of 60 s a restarted follow, whose server
 starts a moment before its Keeper answers, needed 67 s to catch up; with 5 s
-it needed 6 to 11 s (s03 in [scenarios.md](scenarios.md)).
+it needed 4 to 6 s (s03 in [scenarios.md](scenarios.md)).
 
 ## Roles and the epoch
 
@@ -350,20 +350,20 @@ page has every value and what each scenario does.
 
 | What | Run 1 | Run 2 |
 |---|---|---|
-| Scenario checks | 133 ok, 0 failed, 1387 s | 132 ok, 0 failed, 1339 s |
-| Force recovery of the learner alone: writable after (p4, median of 3) | 2214 ms | 2457 ms |
-| Empty learner joins a promoted Keeper that lists it (p6) | 8257 ms | 8322 ms |
-| Quorum insert through both nodes, from the lead (s01, median of 5) | 57 ms | 60 ms |
-| Lead killed: follow's tables read-only after (s04, median of 5) | 5306 ms | 5225 ms |
-| Link cut: follow's tables read-only after (s05, median of 3) | 29883 ms | 29911 ms |
-| INSERT on the read-only follow with client defaults returns after (s04) | 142834 ms | 142825 ms |
-| `promote`, command to exit 0 (s06, median of 3) | 20367 ms | 20551 ms |
-| Acknowledged INSERTs missing right after the promote (s06, 3 passes) | 0, 1, 4 of 180, 161, 159 | 0, 2, 4 of 172, 151, 155 |
-| Old lead restarted by the runtime accepts an INSERT after (s06) | 5613 to 5757 ms | 5785 to 5970 ms |
-| `rejoin` of the old lead (s08, median of 3) | 29351 ms | 29376 ms |
+| Scenario checks | 136 ok, 0 failed, 1615 s | 135 ok, 0 failed, 1676 s |
+| Force recovery of the learner alone: writable after (p4, median of 3) | 2333 ms | 1619 ms |
+| Empty learner joins a promoted Keeper that lists it (p6) | 8029 ms | 2027 ms |
+| Quorum insert through both nodes, from the lead (s01, median of 5) | 47 ms | 55 ms |
+| Lead killed: follow's tables read-only after (s04, median of 5) | 5251 ms | 5237 ms |
+| Link cut: follow's tables read-only after (s05, median of 3) | 29932 ms | 29944 ms |
+| INSERT on the read-only follow with client defaults returns after (s04) | 142811 ms | 142817 ms |
+| `promote`, command to exit 0 (s06, median of 3) | 25302 ms | 25652 ms |
+| Acknowledged INSERTs missing right after the promote (s06, 3 passes) | 0, 0, 0 of 184, 178, 180 | 0, 0, 3 of 180, 180, 179 |
+| Old lead restarted by the runtime accepts an INSERT after (s06) | 5469 to 5721 ms | 5672 to 5709 ms |
+| `rejoin` of the old lead (s08, median of 3) | 16424 ms | 29414 ms |
 | After `rejoin` and `salvage --apply`: acknowledged rows missing, duplicates (s09) | 0, 0 | 0, 0 |
-| `rejoin --wipe`, 2000000 rows (s12) | 6640 ms | 5399 ms |
-| Planned change of roles: time without writes (s14) | 49778 ms | 49603 ms |
+| `rejoin --wipe`, 2000000 rows (s12) | 4935 ms | 5248 ms |
+| Planned change of roles: time without writes (s14) | 54552 ms | 55035 ms |
 
 ## Where this differs from the first plan
 
@@ -416,13 +416,17 @@ expect, on 26.8.61.11. None has been reported upstream yet.
 
 - Two separate hosts. Everything ran on one machine with a container network
   as the link. In particular, `ON CLUSTER` through published ports.
-- x86_64. The amd64 image needs a CPU with AVX2 (x86-64-v3); the tool checks
-  for it, and that check has never run on such a machine.
-- Podman, rootless or rootful, and SELinux relabeling of host directories.
+- Linux and x86_64 outside CI. The CI runs the scenarios and the probes on
+  GitHub's ubuntu-24.04 x86_64 runners with Docker 28.0.4 and with Podman
+  4.9.3 as the runner's unprivileged user, and they pass
+  ([`0.1.0-x86_64-ci-docker.log`](../test/results/0.1.0-x86_64-ci-docker.log),
+  [`0.1.0-x86_64-ci-podman.log`](../test/results/0.1.0-x86_64-ci-podman.log)).
+  The amd64 image needs a CPU with AVX2 (x86-64-v3); the tool checks for it,
+  and a CPU without it was not tried.
+- Rootful Podman, and SELinux relabeling of host directories.
 - The Quadlet units and `clickduet guard` under systemd.
 - Two voting Keepers (the plan's s02): rejected on the argument in the first
   table, not by measurement.
 - Data larger than a few tens of megabytes; long-running load; many tables.
 - TLS between the nodes; Keeper ACLs.
 - ClickHouse versions other than 26.8.61.11, and upgrades.
-- The CI workflow.

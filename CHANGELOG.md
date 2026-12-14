@@ -11,7 +11,7 @@ Nothing yet.
 
 ## [0.1.0] - not tagged yet
 
-The first version. As of 2026-12-11 the code and the measurements below are
+The first version. As of 2026-12-14 the code and the measurements below are
 complete and the repository has not been published. The tag `v0.1.0` will be
 made on the day it is published, and this heading then gets that date.
 
@@ -54,7 +54,8 @@ The first run on GitHub's x86_64 runners (Docker and Podman) found these.
   (was 300), explains the wait after 30 s, and a second `rejoin` continues
   where a timed-out one stopped. New scenario s20.
 - `promote`, `up` and `guard` asked the peer once before treating it as
-  absent. They now ask three times, a second apart.
+  absent. They now ask three times, a second apart. `promote` takes about
+  5 s longer for it (about 25 s here, was about 20 s).
 - Test rig: on Podman the "link cut" left a route between the nodes through
   the gateway of the node's own network. The rig's networks are now created
   with `isolate=true` on Podman.
@@ -76,15 +77,22 @@ The second run (on the fixes above) found two more, both in the tests.
 
 - ClickHouse 26.8.61.11 (`clickhouse/clickhouse-server:26.8`, linux/arm64) on
   Docker 29.7.2 under macOS, both nodes on one machine.
-- The scenario suite and the Keeper probes, two complete runs each. Pass
+- The scenario suite and the Keeper probes, two complete runs each, on the
+  code with the fixes above (2026-12-14). Pass
   counts, wall times and every number quoted in the documentation are in
   [docs/scenarios.md](docs/scenarios.md); the raw output is in
   [test/results/](test/results/).
+- CI, after the fixes above (2026-12-12): GitHub's ubuntu-24.04 x86_64
+  runners, Docker 28.0.4 and Podman 4.9.3 as the runner's unprivileged user.
+  Scenarios 135 of 135 with each (1762 s and 2181 s), Keeper probes 10 of 10
+  (209 s and 216 s), lint with ShellCheck passed. Logs:
+  `test/results/0.1.0-x86_64-ci-*.log`.
 
 ### Not measured
 
-Two separate hosts, x86_64, Podman, SELinux, the Quadlet units under systemd,
-TLS between the nodes, other ClickHouse versions, the CI workflow. The full
+Two separate hosts, Linux and x86_64 outside the CI runners, rootful Podman,
+SELinux, the Quadlet units under systemd, TLS between the nodes, other
+ClickHouse versions. The full
 list is in [docs/design.md](docs/design.md#not-measured).
 
 ### Known problems
@@ -92,7 +100,7 @@ list is in [docs/design.md](docs/design.md#not-measured).
 - A superseded lead whose containers are restarted by the runtime accepts
   writes again until `rejoin` is run on it. Only `up` and `guard` ask the
   peer first.
-- A planned change of roles stops writes for about 50 s, most of it
+- A planned change of roles stops writes for about 55 s, most of it
   ClickHouse's own shutdown.
 - A node that rejoins long after the promote waits for the lead's Keeper to
   offer it its place. The pause between offers grows by 0.5 s each time: 15 s
