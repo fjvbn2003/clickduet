@@ -47,8 +47,10 @@ is in [docs/scenarios.md](docs/scenarios.md#test-host).
 | `test/probes/keeper-learner.sh` | The Keeper-only probes (s00) that decided the design: learner recovery, the returning old voter, the Raft port. |
 
 `shellcheck` was not available where 0.1.0 was developed, so the scripts have
-only been through `bash -n`. The CI workflow runs shellcheck, and the workflow
-itself has never run ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+only been through `bash -n` there. The CI workflow
+([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs shellcheck on
+every push and pull request; its first runs found the problems listed in
+CHANGELOG.md.
 
 ## Results
 

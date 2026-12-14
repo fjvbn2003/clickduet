@@ -9,11 +9,10 @@ While the version is 0.x, any release may change commands, options or output.
 
 Nothing yet.
 
-## [0.1.0] - not tagged yet
+## [0.1.0] - 2026-12-14
 
-The first version. As of 2026-12-14 the code and the measurements below are
-complete and the repository has not been published. The tag `v0.1.0` will be
-made on the day it is published, and this heading then gets that date.
+The first version. The repository was published on 2026-12-14 (local time,
+UTC+9).
 
 ### Added
 
