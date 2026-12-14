@@ -360,14 +360,16 @@ def peer_sql(st, select, timeout=30):
 
 
 def macros_of(rows):
-    m = dict((r[0], r[1]) for r in rows)
     try:
+        m = dict(rows)
+        if len(m) != len(rows):
+            return None
         return {"node": int(m["duet_node"]), "role": m["duet_role"], "epoch": int(m["duet_epoch"])}
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, TypeError):
         return None
 
 
-def peer_facts(st, looks=1):
+def peer_facts(st, looks=1, timeout=20):
     """(facts, None) or (None, why). Asks the peer's server what it believes about itself.
     looks: how often to ask before "no answer" is believed, a second apart. The commands that act on
     an absent peer (promote, the boot guard) ask three times: one look can fail while the peer is there."""
@@ -376,7 +378,8 @@ def peer_facts(st, looks=1):
         if i:
             time.sleep(1)
         try:
-            f = macros_of(peer_sql(st, "SELECT macro, substitution FROM clusterAllReplicas('{peer}', system.macros)", 20))
+            query = "SELECT macro, substitution FROM clusterAllReplicas('{peer}', system.macros)"
+            f = macros_of(peer_sql(st, query, timeout))
         except SqlError as e:
             why = e.short()
             continue
@@ -1086,6 +1089,15 @@ def cmd_status(args):
     ver = sql(st, "SELECT version()")[0][0] if me_up else None
     row("this node", "n%d, %s, epoch %d%s" % (st["node"], st["role"], st["epoch"],
                                               ", ClickHouse " + ver if ver else ", ClickHouse DOWN"), me_up)
+    # A persisted role change can be newer than the actual running server.
+    me = None
+    if me_up:
+        try:
+            me = macros_of(sql(st, "SELECT macro, substitution FROM system.macros", timeout=5))
+        except SqlError:
+            pass
+        if not me or any(me[k] != st[k] for k in ("node", "role", "epoch")):
+            row("live identity", "cannot confirm node, role and epoch against local state", False)
     # Keeper here
     members = keeper_members(st)
     lg = flw_map(st, "lgif")
@@ -1095,13 +1107,14 @@ def cmd_status(args):
         want = "participant" if st["role"] == "lead" else "learner"
         text = "%s, Raft port %d, log index %s" % ("voter" if mine == "participant" else mine, port,
                                                   lg.get("last_committed_log_idx", "?"))
-        voters = [n for n, kind in members.items() if kind == "participant"]
+        other = "learner" if want == "participant" else "participant"
+        membership_ok = members == {st["node"]: want, peer_id(st): other}
         if st["role"] == "lead":
             synced = flw_map(st, "mntr").get("zk_synced_non_voting_followers", "0")
             text += ", learner %s" % ("in sync" if synced == "1" else "NOT attached")
-            row("Keeper here", text, mine == want and len(voters) == 1 and synced == "1")
+            row("Keeper here", text, membership_ok and synced == "1")
         else:
-            row("Keeper here", text, mine == want and len(voters) == 1)
+            row("Keeper here", text, membership_ok)
     elif flw(st, "ruok").strip() == "imok":
         row("Keeper here", "running, but it has no leader (log index %s)" % lg.get("last_log_idx", "?"), False)
     else:
@@ -1109,13 +1122,17 @@ def cmd_status(args):
     # the peer
     peer = why = None
     if me_up:
-        peer, why = peer_facts(st)
+        # A stale pooled connection immediately after a partition can fail once.
+        # Retry the identity query only. Never retry an uncertain write.
+        peer, why = peer_facts(st, looks=3, timeout=5)
     if peer:
-        split = peer["role"] == st["role"]
         text = "n%d, %s, epoch %d" % (peer["node"], peer["role"], peer["epoch"])
-        if split and st["role"] == "lead":
-            text += "   BOTH NODES SAY LEAD: run `clickduet rejoin` on the one with the lower epoch"
-        row("peer", text, not split and peer["epoch"] == st["epoch"])
+        valid = (me and {me["node"], peer["node"]} == {1, 2}
+                 and {me["role"], peer["role"]} == {"lead", "follow"}
+                 and me["epoch"] == peer["epoch"])
+        if me and me["role"] == peer["role"] == "lead":
+            text += "   BOTH NODES SAY LEAD. Isolate writers and inspect both epochs before any rejoin"
+        row("peer", text, bool(valid))
     else:
         row("peer", "UNREACHABLE (%s)" % (why or "this node's server is down"), False)
     # replicated tables
@@ -1142,12 +1159,14 @@ def cmd_status(args):
                 lines.append("    read-only: the peer's Keeper is not serving it.")
         except SqlError as e:
             row("replicated tables on the peer", "cannot read (%s)" % e.short(), False)
-    if me_up and members and peer:
+    if me_up and members and peer and ok[0]:
         ms, why = canary(st, args.timeout)
         if why:
             row("a write here reaches the peer", "no (%s)" % why[:200], False)
         else:
             row("a write here reaches the peer", "%.0f ms" % ms)
+    else:
+        row("write probe", "skipped while the pair is degraded", False)
     for line in lines:
         say(line)
     say("HEALTHY" if ok[0] else "DEGRADED")

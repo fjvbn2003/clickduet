@@ -108,7 +108,7 @@ CREATE TABLE app.events ON CLUSTER duet (ts DateTime, id UInt64, body String)
 ## 운영 상태 확인
 
 설정이 끝나면 주기적인 점검에는 읽기 전용 `check`를 사용합니다.
-Keeper 구성과 epoch, 복제 큐 및 지연을 확인합니다. `status`는 기본적으로 실제 쓰기를 시도합니다.
+Keeper 구성과 epoch, 복제 큐 및 지연을 확인합니다. `status`는 사전 읽기 검사를 통과한 경우에만 쿼럼 쓰기를 시도합니다. 읽기 전용 점검에는 `check`를 사용하세요.
 
 ```sh
 bin/clickduet check --json

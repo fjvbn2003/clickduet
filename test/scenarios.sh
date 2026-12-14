@@ -273,8 +273,8 @@ splitbrain() { # splitbrain merge|nomerge
   [ "$(q a -q "select count() from app.w where src = 'a'")/$(q b -q "select count() from app.w where src = 'b'")" = 50/50 ] && ok "split brain: both nodes accepted 50 rows the other does not have" || bad "split brain writes"
   linkheal; sleep 15
   running cd-a-keeper && running cd-b-keeper && running cd-a && running cd-b && ok "15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)" || bad "a container stopped after the link came back"
-  out=$(Ma status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the old lead says BOTH NODES SAY LEAD (exit 1)" || bad "status on the old lead: $(echo "$out" | tail -2 | tr '\n' ' ')"
-  out=$(Mb status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the promoted node says the same" || bad "status on the promoted node"
+  out=$(Ma status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the old lead says BOTH NODES SAY LEAD (exit 1)" || bad "status on the old lead (exit $rc): $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
+  out=$(Mb status 2>&1); rc=$?; [ $rc = 1 ] && echo "$out" | grep -q 'BOTH NODES SAY LEAD' && ok "status on the promoted node says the same" || bad "status on the promoted node (exit $rc): $(echo "$out" | tr '\n' ' ' | cut -c1-900)"
   local degraded check_rc
   degraded=$(Ma check --json); check_rc=$?
   if [ "$check_rc" = 1 ] && echo "$degraded" | python3 -c '

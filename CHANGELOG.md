@@ -7,6 +7,8 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Recheck peer identity after a failed status query. Skip the write probe on role, epoch, identity, membership or other reported degradation.
+
 - Record a rolling reboot on two guests, with checks and two-sided reads before and after every write.
 - Add English and Korean contributor instructions, branch guidelines and issue templates.
 - Pass the ClickHouse entrypoint through PodmanArgs so Podman 4.9 can generate both Quadlet services.

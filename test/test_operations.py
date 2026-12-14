@@ -107,6 +107,85 @@ class OperatorLock(unittest.TestCase):
                     pass
 
 
+class StatusSafety(unittest.TestCase):
+    def setUp(self):
+        self.local = dict(node=1, role="lead", epoch=3)
+        self.peer = dict(node=2, role="follow", epoch=3)
+        self.members = {1: "participant", 2: "learner"}
+        self.live = self.local.copy()
+        self.failures = 0
+        self.peer_reads = 0
+        self.canary = mock.Mock(return_value=(1, None))
+        self.output = []
+
+    @staticmethod
+    def macros(state):
+        return [["duet_" + key, str(value)] for key, value in state.items()]
+
+    def status(self):
+        def sql(st, query, *args, **kwargs):
+            if "version()" in query:
+                return [["26.8"]]
+            if "system.macros" in query:
+                return self.macros(self.live)
+            return [["2", "0", "0", "0", "2", "0"]]
+
+        def peer_sql(st, query, *args, **kwargs):
+            if "system.macros" in query:
+                self.peer_reads += 1
+                if self.peer_reads <= self.failures:
+                    raise tool["SqlError"]("peer", "connection lost")
+                return self.macros(self.peer)
+            return sql(st, query)
+
+        cmd = tool["cmd_status"]
+        with mock.patch.dict(cmd.__globals__, load_state=lambda args: self.local, server_ready=lambda st: True,
+                             sql=sql, peer_sql=peer_sql, keeper_members=lambda st: self.members,
+                             flw_map=lambda st, cmd: {"zk_synced_non_voting_followers": "1"},
+                             stuck_fetches=lambda st: 0, canary=self.canary, say=self.output.append), \
+             mock.patch("time.sleep"):
+            return cmd(argparse.Namespace(timeout=2))
+
+    def test_rechecks_transient_failure_then_reports_two_leads_without_writing(self):
+        self.failures = 1
+        self.peer.update(role="lead", epoch=4)
+        self.assertEqual(self.status(), 1)
+        self.assertIn("BOTH NODES SAY LEAD", " ".join(self.output))
+        self.assertEqual(self.peer_reads, 2)
+        self.canary.assert_not_called()
+
+    def test_even_a_confirmed_split_never_runs_the_write_probe(self):
+        self.peer.update(role="lead", epoch=4)
+        self.assertEqual(self.status(), 1)
+        self.canary.assert_not_called()
+
+    def test_local_role_drift_or_peer_identity_reuse_never_sends_a_canary(self):
+        for target, key in ((self.live, "role"), (self.peer, "node"), (self.peer, "epoch")):
+            old = target[key]
+            target[key] = {"role": "follow", "node": 1, "epoch": 9}[key]
+            with self.subTest(key=key):
+                self.assertEqual(self.status(), 1)
+                self.canary.assert_not_called()
+            target[key] = old
+
+    def test_membership_needs_the_expected_learner(self):
+        self.members = {1: "participant", 9: "learner"}
+        self.assertEqual(self.status(), 1)
+        self.canary.assert_not_called()
+
+    def test_retries_are_bounded(self):
+        self.failures = 10
+        self.assertEqual(self.status(), 1)
+        self.assertEqual(self.peer_reads, 3)
+        self.assertIn("UNREACHABLE", " ".join(self.output))
+        self.canary.assert_not_called()
+
+    def test_healthy_pair_still_runs_one_canary(self):
+        self.assertEqual(self.status(), 0)
+        self.assertEqual(self.peer_reads, 1)
+        self.canary.assert_called_once_with(self.local, 2)
+
+
 class Recovery(unittest.TestCase):
     def test_guard_must_reach_a_local_server_on_the_lead(self):
         guard = tool["cmd_guard"]

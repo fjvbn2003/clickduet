@@ -109,7 +109,7 @@ server. The whole sequence, including failures, is in
 ## Monitor an existing pair
 
 Use `check` for periodic, read-only monitoring of Keeper membership, epochs, replication queues and delay.
-`status` attempts a real test write by default.
+`status` attempts a quorum write only after its read checks pass. Use `check` for a read-only probe.
 
 ```sh
 bin/clickduet check --json

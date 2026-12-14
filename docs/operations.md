@@ -80,3 +80,19 @@ manager before continuing.
 Use `systemctl --user` for systemd-managed services. Coordinate restarts
 with the service manager so it cannot recreate a container while the CLI is
 working on it. Run `systemctl --user daemon-reload` after replacing a unit.
+
+## Checking a recovered link
+
+`status` makes up to three attempts to read the peer's identity after
+connection errors. It checks the live local role and epoch against the
+state file and expects exactly the configured Keeper voter and learner.
+It skips the quorum write while its read checks report degradation.
+A failed write is never retried by this probe. Use `check` for continuous
+read-only monitoring and run it on each node.
+
+If both servers claim to lead, immediately isolate client writes to both.
+Preserve detached parts and copies of the data and metadata, then inspect
+both live identities, epochs and application records. Reconcile changes and
+verify backups before choosing a survivor. A higher epoch cannot establish
+that all acknowledged writes survived. A timeout never identifies the
+authoritative node or grants permission to promote it.

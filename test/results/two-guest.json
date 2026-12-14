@@ -1,9 +1,9 @@
 {
-  "observed_at": "2026-12-14T17:11:32+00:00",
+  "observed_at": "2026-12-14T18:05:15+00:00",
   "steps": [
     {
       "phase": "connected",
-      "elapsed_ms": 1796,
+      "elapsed_ms": 1376,
       "a": "v1",
       "b": "v1",
       "check": {
@@ -24,7 +24,7 @@
     },
     {
       "phase": "partitioned",
-      "elapsed_ms": 6025,
+      "elapsed_ms": 5327,
       "a": "v2",
       "b": "v1",
       "check": {
@@ -45,7 +45,7 @@
     },
     {
       "phase": "reconnected",
-      "elapsed_ms": 8977,
+      "elapsed_ms": 8546,
       "a": "v2",
       "b": "v2",
       "check": {
@@ -66,11 +66,11 @@
     }
   ],
   "verified": true,
-  "duration_ms": 11912,
+  "duration_ms": 11951,
   "engine": "clickhouse",
   "tool": "clickduet",
   "source_sha256": {
-    "bin/clickduet": "01d67ddf1f2e0c0b86834a84a5116135948c3e2517fdc2373b53bdc639b4f4c0"
+    "bin/clickduet": "5584521041b8e6aadf28ae4daca9c6a37c4557eec15e366cecfe85f095bdfdbf"
   },
   "image_tag": "docker.io/clickhouse/clickhouse-server:26.8",
   "image_id": "sha256:84ef22ec30b910f04fa91261dd79bebdd803333d2685335b417c4b165e8f350a",
