@@ -176,6 +176,26 @@ working on it. Run `systemctl --user daemon-reload` after replacing a unit.
 
 ## Checking a recovered link
 
+For a managed restart, a local `SELECT 1` on B only confirms that B
+responds locally. Before asking the lead to check B, read the peer
+identity from A's server over the same path that the guard uses.
+
+```sql
+SELECT macro, substitution
+FROM clusterAllReplicas('duet_peer', system.macros)
+WHERE macro IN ('duet_node', 'duet_role', 'duet_epoch')
+ORDER BY macro
+SETTINGS connect_timeout_with_failover_ms = 1500,
+         connections_with_failover_max_tries = 1
+```
+
+Use an authenticated SQL session on A. Check the expected node, role and
+epoch against the saved state. If the read fails or gives an unexpected
+answer, leave Keeper stopped and investigate. This query cannot authorize
+a start. Keep the [managed guard](recovery.md) in place. The
+[Quadlet drill](../test/quadlet.sh) waits for the read path before running
+the guard and checks that the refused unit never retried on its own.
+
 `status` makes up to three attempts to read the peer's identity after
 connection errors. It checks the live local role and epoch against the
 state file and expects exactly the configured Keeper voter and learner.

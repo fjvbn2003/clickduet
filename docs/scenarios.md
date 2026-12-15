@@ -384,7 +384,30 @@ refusal and recovery. Run `test/quadlet.sh` on a disposable rootless Podman
 host. See [the deployment checks](../test/results/operations.md) for separate
 VMs and [the operations guide](operations.md) for published IPv4 ports.
 
+### SQL readiness after a refused Keeper start
+
+In [this CI run](https://github.com/fjvbn2003/clickduet/actions/runs/49473492119/job/152299373781)
+B could answer local SQL, but the lead could not confirm B's identity.
+Keeper remained stopped. On Ubuntu 24.04.5 with rootless Podman 4.9.3
+we reproduced the timeout on a normal restart. On another guest we
+also disconnected the peer's test link for 18 seconds during restart.
+Both previous tests failed at the same check. The delayed-link run
+exercises this failure mode without identifying the original cause.
+
+The updated test reads the remote identity macro through
+[clusterAllReplicas](https://clickhouse.com/docs/sql-reference/table-functions/cluster)
+before invoking the guard. From B's first successful local `SELECT 1`,
+the read from A first succeeded after 8,026 ms on the normal restart
+and 19,632 ms in the delayed-link run. Each sample includes polling
+and query time. Neither refused unit restarted itself. Once the guard
+accepted the peer, the test manually started Keeper and checked a
+distributed table, one insert and the matching row on B. These two
+observations do not set a startup deadline for other hosts.
+
 ## Not measured
 
-s02 (two voting Keepers) was excluded by design. The remaining gaps are
-listed in [design.md](design.md#not-measured).
+The original failure suite excluded s02 (two voting Keepers).
+[The separate Keeper test](../test/results/verify-scope.md#keeper-votes)
+uses two real Keepers to compare votes, session establishment and
+writes. It does not exercise all of the server scenarios with two
+voters. See [other gaps](design.md#not-measured).

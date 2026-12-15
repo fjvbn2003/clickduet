@@ -167,6 +167,25 @@ systemd로 관리하는 서비스는 `systemctl --user`로 제어합니다.
 
 ## 연결 복구 직후의 점검
 
+B의 로컬 `SELECT 1`이 성공해도 A에서 B에 접속할 수 있는지는 알 수 없습니다.
+관리형 서비스를 다시 시작할 때 A의 인증된 SQL 세션에서 아래 쿼리로
+기동 전 검사와 같은 경로를 확인하세요.
+
+```sql
+SELECT macro, substitution
+FROM clusterAllReplicas('duet_peer', system.macros)
+WHERE macro IN ('duet_node', 'duet_role', 'duet_epoch')
+ORDER BY macro
+SETTINGS connect_timeout_with_failover_ms = 1500,
+         connections_with_failover_max_tries = 1
+```
+
+저장된 설정과 노드 번호, 역할, 세대를 대조합니다. 읽기가 실패하거나
+예상과 다르면 Keeper를 정지한 채 원인을 조사하세요. 이 쿼리만으로
+시작을 승인할 수 없습니다. [기동 전 검사](recovery.ko.md)를 유지하세요.
+[Quadlet 시험](../test/quadlet.sh)은 읽기 경로가 복구된 뒤에 기동 전 검사를
+실행합니다. 거부된 유닛이 스스로 재시도하지 않았는지도 확인합니다.
+
 `status`는 연결 오류가 나면 상대 노드 정보를 최대 세 번까지 조회합니다.
 실제 역할과 epoch가 로컬 상태 파일과 일치하는지 검사하고, Keeper 구성이
 지정된 투표 노드 하나와 학습 노드 하나인지 확인합니다. 읽기 검사에서

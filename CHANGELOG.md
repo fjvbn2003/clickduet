@@ -7,6 +7,11 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Check the actual SQL route from the lead to its returning peer in the
+  Quadlet test. Local SQL on the peer can answer sooner. The strict
+  startup guard and the requirement for manual recovery are unchanged.
+  CI runs this drill in a separate job and requires a user systemd session.
+
 - Added `make compare` to test two Keeper voters against one voter and
   a learner. It checks the client response while B is stopped and reads
   both copies after restarting B. [Results](test/results/verify-scope.md#keeper-votes).

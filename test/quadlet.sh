@@ -59,8 +59,14 @@ move_node Mb ${RIG}-b && move_node Ma ${RIG}-a || fail "move to Quadlet"
 for node in ${RIG}-b ${RIG}-a; do
   systemctl --user restart "$node.service" "$node-keeper.service" && wait_healthy || fail "restart $node"
 done
+# This is the same remote table, route and connection budget as the guard.
+# Count the identity macro only. The guard still checks its value, role and epoch.
+peer_sql="SELECT count() FROM clusterAllReplicas('duet_peer', system.macros)
+  WHERE macro = 'duet_node' SETTINGS connect_timeout_with_failover_ms = 1500,
+  connections_with_failover_max_tries = 1, receive_timeout = 5, max_execution_time = 5"
 # A directly managed start must not race the unit. Stop both nodes via systemd only.
 systemctl --user stop ${RIG}-b-keeper.service ${RIG}-b.service ${RIG}-a-keeper.service || fail "stop peer"
+if [ "$(q a -q "$peer_sql" 2>/dev/null)" = 1 ]; then fail "peer still reachable after stop"; fi
 if Ma guard --strict-boot >"$WORK/guard.log" 2>&1 || ! grep -q 'NOT started' "$WORK/guard.log"; then
   fail "guard did not identify the unavailable peer"
 fi
@@ -68,6 +74,10 @@ if systemctl --user start ${RIG}-a-keeper.service >"$WORK/start.log" 2>&1; then 
 echo "Strict boot blocked the isolated voter as expected"
 systemctl --user start ${RIG}-b.service ${RIG}-b-keeper.service || fail "restart peer"
 waitq b 'SELECT 1' 1 90 >/dev/null || fail "peer SQL unavailable"
+# The local listener on B can be ready before A can reach B over the link.
+# Wait on a read, never on a Keeper start, role change or failed guard.
+elapsed=$(waitq a "$peer_sql" 1 90) || fail "B answers locally but A cannot read B's identity over the link"
+echo "A read the peer identity $elapsed ms after B answered local SQL"
 Ma guard --strict-boot || fail "lead cannot confirm the returning follow"
 if systemctl --user is-active --quiet ${RIG}-a-keeper.service || podman container exists ${RIG}-a-keeper; then
   fail "Keeper retried a refused start without the operator"

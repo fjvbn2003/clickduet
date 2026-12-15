@@ -73,11 +73,22 @@ jobs:
         run: test/probes/keeper-learner.sh
       - name: Compare Keeper voting configurations
         run: make compare
-      - name: Quadlet handoff and restart
-        if: matrix.runtime == 'podman'
+
+  quadlet:
+    name: Quadlet handoff and restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CLICKDUET_RUNTIME: podman
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the rootless Podman environment
         run: |
-          if systemctl --user is-active --quiet default.target; then
-            test/quadlet.sh
-          else
-            echo "::notice::No user systemd session on this runner. Quadlet integration skipped."
-          fi
+          podman --version
+          systemctl --user is-active default.target
+          grep -m1 -c avx2 /proc/cpuinfo
+          podman pull docker.io/clickhouse/clickhouse-server:26.8
+      - name: Refuse the isolated voter and check the returning peer
+        run: test/quadlet.sh
