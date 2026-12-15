@@ -3,6 +3,7 @@
 #   make lint               syntax of the tool and the scripts; shellcheck if it is installed
 #   make test               all failure scenarios (two nodes, four containers, on this machine)
 #   make test T="s01 s06"   only these scenarios
+#   make compare            compare two voting Keepers with one voter and a learner
 #   make probes             the Keeper probes behind the design (s00)
 #   make clean              list retained runs, then use make clean RUN=<run-id>
 #
@@ -11,7 +12,7 @@
 SHELL := /bin/bash
 SCRIPTS := $(wildcard test/*.sh) $(wildcard test/probes/*.sh)
 
-.PHONY: lint unit test probes clean
+.PHONY: lint unit test probes clean compare
 
 lint:
 	python3 -m py_compile bin/clickduet
@@ -25,10 +26,16 @@ lint:
 	fi
 
 unit:
+	python3 test/test_launch.py
+	python3 test/test_verify.py
 	python3 test/test_operations.py
 	python3 test/test_promotion.py
 	python3 test/test_rejoin.py
 	python3 test/test_sandbox.py
+	python3 test/test_votes.py
+
+compare:
+	test/probes/keeper-learner.sh compare
 
 test: unit
 	test/scenarios.sh $(T)

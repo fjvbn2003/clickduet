@@ -1,0 +1,304 @@
+{
+  "schema": 1,
+  "image": "docker.io/clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6",
+  "sha256": {
+    "bin/clickduet": "19e4e7abfec32d397114d333377d9296607ee05d80f1efbd3a4d8682576e11ec",
+    "test/lib.sh": "a5adb15b6aff5b0e0058877edf8eaa99e0caba3db406def8ba234e98390b9a29",
+    "test/sandbox.py": "a92359110d95f1a12983d46842ba4d3f97602a853cce9f597b75680c94a06c54",
+    "test/probes/keeper-learner.sh": "23fba41f48c27aef837788dfeedc5624a8effa9fe9ebd5a4963c9894af802ed4",
+    "test/probes/votes.sh": "68175ab2e75f4ef4dff3fc23f0ab63902f922fa4f12baf02023cd87128289ba9"
+  },
+  "scope": "Keeper metadata on two fresh containers per case. No ClickHouse SQL servers.",
+  "seconds_before_attempt": 12,
+  "automatic_promotion": false,
+  "observations": [
+    {
+      "host": "Ubuntu 24.04 x86_64",
+      "completed_utc": "2026-12-15T05:14:32Z",
+      "runtime": "Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2",
+      "keeper": "26.8.61.11",
+      "trials": [
+        {
+          "members": [
+            "participant",
+            "participant"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "session_timeout",
+          "after_b_restart": [
+            "v1",
+            "v1"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        },
+        {
+          "members": [
+            "participant",
+            "learner"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "ack",
+          "after_b_restart": [
+            "v2",
+            "v2"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        }
+      ]
+    },
+    {
+      "host": "Ubuntu 24.04 x86_64",
+      "completed_utc": "2026-12-15T05:16:46Z",
+      "runtime": "podman version 4.9.3",
+      "keeper": "26.8.61.11",
+      "trials": [
+        {
+          "members": [
+            "participant",
+            "participant"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "session_timeout",
+          "after_b_restart": [
+            "v1",
+            "v1"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        },
+        {
+          "members": [
+            "participant",
+            "learner"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "ack",
+          "after_b_restart": [
+            "v2",
+            "v2"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        }
+      ]
+    },
+    {
+      "host": "Ubuntu 24.04 x86_64",
+      "completed_utc": "2026-12-15T05:19:52Z",
+      "runtime": "Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2",
+      "keeper": "26.8.61.11",
+      "trials": [
+        {
+          "members": [
+            "participant",
+            "participant"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "session_rejected",
+          "after_b_restart": [
+            "v1",
+            "v1"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        },
+        {
+          "members": [
+            "participant",
+            "learner"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "ack",
+          "after_b_restart": [
+            "v2",
+            "v2"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        }
+      ]
+    },
+    {
+      "host": "Ubuntu 24.04 x86_64",
+      "completed_utc": "2026-12-15T05:20:44Z",
+      "runtime": "podman version 4.9.3",
+      "keeper": "26.8.61.11",
+      "trials": [
+        {
+          "members": [
+            "participant",
+            "participant"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "session_rejected",
+          "after_b_restart": [
+            "v1",
+            "v1"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        },
+        {
+          "members": [
+            "participant",
+            "learner"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "ack",
+          "after_b_restart": [
+            "v2",
+            "v2"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        }
+      ]
+    },
+    {
+      "host": "Rocky Linux 9.8 x86_64",
+      "completed_utc": "2026-12-15T05:26:40Z",
+      "runtime": "podman version 5.8.2",
+      "keeper": "26.8.61.11",
+      "trials": [
+        {
+          "members": [
+            "participant",
+            "participant"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "session_rejected",
+          "after_b_restart": [
+            "v1",
+            "v1"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        },
+        {
+          "members": [
+            "participant",
+            "learner"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "ack",
+          "after_b_restart": [
+            "v2",
+            "v2"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        }
+      ]
+    },
+    {
+      "host": "macOS arm64",
+      "completed_utc": "2026-12-15T05:33:59Z",
+      "runtime": "Docker version 29.7.2, build a7dcaa6",
+      "keeper": "26.8.61.11",
+      "trials": [
+        {
+          "members": [
+            "participant",
+            "participant"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "session_rejected",
+          "after_b_restart": [
+            "v1",
+            "v1"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        },
+        {
+          "members": [
+            "participant",
+            "learner"
+          ],
+          "before": [
+            "v1",
+            "v1"
+          ],
+          "ruok_on_a": "imok",
+          "set_v2_on_a_while_b_down": "ack",
+          "after_b_restart": [
+            "v2",
+            "v2"
+          ],
+          "after_set_v3": [
+            "v3",
+            "v3"
+          ]
+        }
+      ]
+    }
+  ]
+}

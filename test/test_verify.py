@@ -1,0 +1,158 @@
+"""Verification must cover user tables, their definitions and two distinct replicas."""
+import argparse
+import io
+import json
+import runpy
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin" / "clickduet"))
+compare = tool["compare"]
+SqlError = tool["SqlError"]
+
+
+def catalog(node):
+    return {
+        "tables": [["shop", "orders", "ReplicatedMergeTree", "", "id", "id", ""]],
+        "columns": [["shop", "orders", "1", "id", "UInt64", "", ""],
+                    ["shop", "orders", "2", "memo", "String", "DEFAULT", "''"]],
+        "replicas": [["shop", "orders", "/tables/orders", node, "2"]],
+        "parts": [],
+    }
+
+
+class Coverage(unittest.TestCase):
+    def setUp(self):
+        self.a = catalog("n1")
+        self.b = catalog("n2")
+
+        def lookup(db):
+            def read(_state, query, **kwargs):
+                for key in ("parts", "columns", "replicas", "tables"):
+                    if "system." + key in query:
+                        return [row[:] for row in db[key]]
+                self.fail("unexpected query")
+            return read
+
+        self.sql = mock.Mock(side_effect=lookup(self.a))
+        self.peer = mock.Mock(side_effect=lookup(self.b))
+        patch = mock.patch.dict(compare.__globals__, sql=self.sql, peer_sql=self.peer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_invalid_retry_intervals_stop_before_loading_state(self):
+        def unexpected(_args):
+            self.fail("invalid --wait reached a live comparison")
+
+        for wait in ("-1", "nan", "inf", "1e999"):
+            with self.subTest(wait=wait), mock.patch("sys.argv", ["clickduet", "verify", "--wait", wait]), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    mock.patch.dict(tool["main"].__globals__, load_state=unexpected), \
+                    self.assertRaises(SystemExit) as cm:
+                tool["main"]()
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("--wait", err.getvalue())
+
+    def test_ambiguous_part_records_and_invalid_aggregates_fail_closed(self):
+        part = ["shop", "orders", "all", "all_0_1_0", "1", "hash"]
+        for records in ([part, part], [part[:-1]], [part[:-2] + ["?", "hash"]], [part[:-1] + [""]]):
+            self.b["parts"] = records
+            with self.subTest(parts=records), self.assertRaises(SqlError):
+                compare({}, {"shop"})
+        for result in ([], [["42"]], [["?", "2"]], [["42", "2"]] * 2):
+            content = tool["content"]
+            with self.subTest(rows=result), mock.patch.dict(content.__globals__, sql=lambda *a, **kw: result), \
+                    self.assertRaises(SqlError):
+                content({}, "shop", "orders", "p", "local")
+
+    def test_an_existing_empty_replicated_table_is_valid(self):
+        self.b["columns"].reverse()
+        result = compare({}, {"shop"})
+        self.assertEqual((result["tables"], result["rows"]), (1, 0))
+        self.assertTrue(tool["identical"](result))
+
+    def test_missing_or_partially_matched_database_cannot_succeed(self):
+        for names in ({"shpo"}, {"shop", "wrong"}, {"system"}):
+            with self.subTest(names=names), self.assertRaises(SqlError):
+                compare({}, names)
+        self.a["tables"].clear()
+        self.b["tables"].clear()
+        with self.assertRaises(SqlError):
+            compare({}, set())
+
+    def test_required_tables_protect_against_equal_omissions(self):
+        orders = ("shop", "orders")
+        result = compare({}, {"shop"}, {orders})
+        self.assertTrue(tool["identical"](result))
+        with self.assertRaises(SqlError):
+            compare({}, {"shop"}, {orders, ("shop", "audit")})
+        with self.assertRaises(SqlError):
+            compare({}, {"shop"}, {("other", "orders")})
+        self.b["tables"].clear()
+        self.assertFalse(tool["identical"](compare({}, {"shop"}, {orders})))
+
+    def test_one_sided_table_remains_a_difference(self):
+        self.a["tables"].clear()
+        result = compare({}, {"shop"})
+        self.assertEqual(result["only_peer"], [("shop", "orders")])
+        self.assertFalse(tool["identical"](result))
+
+    def test_nonempty_selection_requires_complete_unambiguous_metadata(self):
+        for key in ("columns", "replicas", "tables"):
+            with self.subTest(key=key, issue="duplicate"):
+                self.b[key].append(self.b[key][0])
+                with self.assertRaises(SqlError):
+                    compare({}, set())
+                self.b[key].pop()
+        for key in ("columns", "replicas"):
+            with self.subTest(key=key, issue="absent"):
+                old, self.b[key] = self.b[key], []
+                with self.assertRaises(SqlError):
+                    compare({}, set())
+                self.b[key] = old
+
+    def test_equal_parts_cannot_hide_different_schemas_or_replication_paths(self):
+        for kind, column, value, reason in [
+            ("tables", 2, "ReplicatedReplacingMergeTree", "table_definition"),
+            ("tables", 4, "tuple(id)", "table_definition"),
+            ("columns", 3, "another", "columns"),
+            ("columns", 4, "Int64", "columns"),
+            ("columns", 6, "12", "columns"),
+            ("replicas", 2, "/elsewhere", "keeper_path"),
+            ("replicas", 3, "n1", "replica_name"),
+            ("replicas", 4, "3", "replica_count"),
+        ]:
+            with self.subTest(kind=kind, value=value):
+                row = self.b[kind][0]
+                old, row[column] = row[column], value
+                result = compare({}, {"shop"})
+                row[column] = old
+                self.assertFalse(tool["identical"](result))
+                self.assertEqual(result["structure"], {("shop", "orders"): [reason]})
+
+    def test_a_ddl_change_during_row_comparison_requires_a_new_sample(self):
+        old = self.sql.side_effect
+
+        def drift(state, query, **kwargs):
+            if "system.parts" in query:
+                self.a["columns"][0][4] = "String"
+            return old(state, query, **kwargs)
+
+        self.sql.side_effect = drift
+        with self.assertRaises(SqlError):
+            compare({}, set())
+
+    def test_command_never_reports_an_uncovered_selection_as_identical(self):
+        cmd = tool["cmd_verify"]
+        args = argparse.Namespace(wait=0, database=["typo"], require_table=[], json=True)
+        with mock.patch.dict(cmd.__globals__, load_state=lambda _args: {}, say=mock.Mock()):
+            self.assertEqual(cmd(args), 2)
+            result = json.loads(cmd.__globals__["say"].call_args[0][0])
+            self.assertIs(result["identical"], False)
+            self.assertNotIn("typo", json.dumps(result))
+
+
+if __name__ == "__main__":
+    unittest.main()

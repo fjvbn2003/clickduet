@@ -71,7 +71,8 @@ Server 1:
 ```sh
 clickduet up --node-id 1 --role lead \
   --advertise 192.0.2.11 --peer 192.0.2.12 \
-  --secret-file pair.secret --raft-bind 192.0.2.11
+  --secret-file pair.secret --raft-bind 192.0.2.11 \
+  --publish 192.0.2.11:9000:9000 --publish 192.0.2.11:9009:9009
 ```
 
 Server 2:
@@ -79,7 +80,8 @@ Server 2:
 ```sh
 clickduet up --node-id 2 --role follow \
   --advertise 192.0.2.12 --peer 192.0.2.11 \
-  --secret-file pair.secret --raft-bind 192.0.2.12
+  --secret-file pair.secret --raft-bind 192.0.2.12 \
+  --publish 192.0.2.12:9000:9000 --publish 192.0.2.12:9009:9009
 ```
 
 Each `up` starts two containers, `clickduet` (the server) and
@@ -90,7 +92,7 @@ The lead must be up first: a new follow asks it for the pair's epoch.
 Useful options: `--data /srv/clickhouse` and `--keeper-data /srv/keeper` keep
 the data in host directories instead of named volumes; `--publish` chooses the
 port mappings (give it once per port; the default publishes 9000, 8123 and
-9009 on all addresses); `--low-memory` turns off the background log tables.
+9009 on loopback). `--low-memory` turns off the background log tables.
 
 ## 4. Check
 

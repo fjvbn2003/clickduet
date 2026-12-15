@@ -284,6 +284,61 @@ class Recovery(unittest.TestCase):
 
 
 class PublishedHosts(unittest.TestCase):
+    def preview(self, directory, action, *extra):
+        secret = Path(directory, "secret")
+        secret.write_text("x" * 32)
+        return subprocess.run([sys.executable, str(CLI), action, "--dry-run", "--conf", directory,
+                               "--runtime", "podman", "--role", "lead", "--node-id", "1",
+                               "--advertise", "one", "--peer", "two", "--secret-file", str(secret)] + list(extra),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=10)
+
+    def test_local_defaults_for_clickhouse_and_both_keeper_ports(self):
+        with tempfile.TemporaryDirectory() as d:
+            for action, flag in (("up", "-p "), ("quadlet", "PublishPort=")):
+                out = self.preview(d, action)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                for port in (9000, 8123, 9009, 9181, 9234):
+                    self.assertIn(flag + "127.0.0.1:%d:%d" % (port, port), out.stdout)
+                    self.assertNotIn(flag + str(port) + ":", out.stdout)
+                out = self.preview(d, action, "--raft-bind", "192.0.2.11", "--publish", "192.0.2.11:9000:9000")
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn(flag + "192.0.2.11:9000:9000", out.stdout)
+                self.assertIn(flag + "192.0.2.11:9234:9234", out.stdout)
+                self.assertNotIn("8123:", out.stdout)
+
+    def test_existing_ports_are_never_silently_replaced_or_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = {"name": "clickduet", "role": "lead", "node": 1, "epoch": 1, "networks": [],
+                  "publish": ["9000:9000"], "raft_bind": "", "runtime": "podman"}
+            state = Path(d, "state.json")
+            state.write_text(json.dumps(st))
+            for action in ("up", "quadlet"):
+                for flag in ("--publish=192.0.2.11:9000:9000", "--raft-bind=192.0.2.11"):
+                    result = self.preview(d, action, flag)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("saved port", result.stderr)
+                    self.assertEqual(result.stdout, "")
+            st["keeper_run_args"] = ["--restart=always"]
+            state.write_text(json.dumps(st))
+            result = self.preview(d, "up")
+            self.assertIn("managed", result.stderr)
+            self.assertEqual(json.loads(state.read_text()), st)
+
+    def test_runtime_arguments_cannot_replace_managed_settings(self):
+        with tempfile.TemporaryDirectory() as d:
+            for action in ("up", "quadlet"):
+                for option in ("--keeper-run-arg=--restart=always", "--run-arg=--rm",
+                               "--server-run-arg=--user=1001 --restart unless-stopped",
+                               "--run-arg=--replace", "--run-arg=-p1234:8123", "--run-arg=--name=other",
+                               "--run-arg=--health-on-failure=restart", "--run-arg=--network=host"):
+                    with self.subTest(action=action, option=option):
+                        p = self.preview(d, action, option)
+                        self.assertNotEqual(p.returncode, 0)
+                        self.assertIn("managed", p.stderr)
+                        self.assertEqual(p.stdout, "")
+                self.assertEqual(self.preview(d, action, "--run-arg=--user=1001:1001 --memory=1g").returncode, 0)
+            self.assertFalse(Path(d, "state.json").exists())
+
     def test_quadlet_keeps_per_container_network_options(self):
         with tempfile.TemporaryDirectory() as d:
             secret = Path(d, "secret")

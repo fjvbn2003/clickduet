@@ -11,13 +11,13 @@
   "supervisor": "none",
   "drills": [
     {
-      "source_sha256": "000a820feb9917b1d0bac318f963b732c36abee0d458d760847e32f41d27b552",
-      "killed": "2026-12-14T22:16:57+00:00",
-      "power_off_verified": "2026-12-14T22:17:11+00:00",
-      "seconds_before_initial_observation": 189,
+      "source_sha256": "19e4e7abfec32d397114d333377d9296607ee05d80f1efbd3a4d8682576e11ec",
+      "killed": "2026-12-15T03:50:42+00:00",
+      "power_off_verified": "2026-12-15T03:50:59+00:00",
+      "seconds_before_initial_observation": 66,
       "observations": [
         {
-          "at": "2026-12-14T22:16:39+00:00",
+          "at": "2026-12-15T03:50:35+00:00",
           "step": "baseline",
           "writer": "a",
           "role_and_health_checked_both": true,
@@ -25,13 +25,13 @@
           "matched_values_per_node": 1
         },
         {
-          "at": "2026-12-14T22:16:39+00:00",
+          "at": "2026-12-15T03:50:35+00:00",
           "step": "connected",
           "plan_refused": true,
           "role_unchanged": true
         },
         {
-          "at": "2026-12-14T22:20:28+00:00",
+          "at": "2026-12-15T03:52:11+00:00",
           "step": "writer_halted",
           "role_unchanged": true,
           "still_readable": true,
@@ -39,37 +39,37 @@
           "peer_unavailable": true
         },
         {
-          "at": "2026-12-14T22:20:36+00:00",
+          "at": "2026-12-15T03:52:19+00:00",
           "step": "missing_approval",
           "promotion_refused": true,
           "role_unchanged": true
         },
         {
-          "at": "2026-12-14T22:21:03+00:00",
+          "at": "2026-12-15T03:52:41+00:00",
           "step": "review",
           "role_unchanged": true
         },
         {
-          "at": "2026-12-14T22:22:09+00:00",
+          "at": "2026-12-15T03:53:54+00:00",
           "step": "manual_confirmation",
           "original_writer_off": true,
           "operator_confirmed": true,
           "prior_values_retained": 1,
           "new_value_acknowledged": true,
-          "confirmation_to_new_write_s": 20.58
+          "confirmation_to_new_write_s": 21.43
         },
         {
-          "at": "2026-12-14T22:26:01+00:00",
+          "at": "2026-12-15T03:55:27+00:00",
           "step": "power_return",
           "stale_containers_running": 0
         },
         {
-          "at": "2026-12-14T22:26:10+00:00",
+          "at": "2026-12-15T03:55:41+00:00",
           "step": "manual_rejoin",
-          "elapsed_s": 9.13
+          "elapsed_s": 13.88
         },
         {
-          "at": "2026-12-14T22:26:14+00:00",
+          "at": "2026-12-15T03:55:48+00:00",
           "step": "post_rejoin",
           "writer": "b",
           "role_and_health_checked_both": true,
@@ -77,7 +77,7 @@
           "matched_values_per_node": 2
         },
         {
-          "at": "2026-12-14T22:26:18+00:00",
+          "at": "2026-12-15T03:55:55+00:00",
           "step": "post_write",
           "writer": "b",
           "role_and_health_checked_both": true,
@@ -87,13 +87,13 @@
       ]
     },
     {
-      "source_sha256": "000a820feb9917b1d0bac318f963b732c36abee0d458d760847e32f41d27b552",
-      "killed": "2026-12-14T22:30:51+00:00",
-      "power_off_verified": "2026-12-14T22:31:06+00:00",
-      "seconds_before_initial_observation": 71,
+      "source_sha256": "19e4e7abfec32d397114d333377d9296607ee05d80f1efbd3a4d8682576e11ec",
+      "killed": "2026-12-15T03:57:05+00:00",
+      "power_off_verified": "2026-12-15T03:57:21+00:00",
+      "seconds_before_initial_observation": 64,
       "observations": [
         {
-          "at": "2026-12-14T22:30:36+00:00",
+          "at": "2026-12-15T03:56:57+00:00",
           "step": "baseline",
           "writer": "a",
           "role_and_health_checked_both": true,
@@ -101,13 +101,13 @@
           "matched_values_per_node": 1
         },
         {
-          "at": "2026-12-14T22:30:36+00:00",
+          "at": "2026-12-15T03:56:57+00:00",
           "step": "connected",
           "plan_refused": true,
           "role_unchanged": true
         },
         {
-          "at": "2026-12-14T22:32:24+00:00",
+          "at": "2026-12-15T03:58:32+00:00",
           "step": "writer_halted",
           "role_unchanged": true,
           "still_readable": true,
@@ -115,37 +115,37 @@
           "peer_unavailable": true
         },
         {
-          "at": "2026-12-14T22:32:33+00:00",
+          "at": "2026-12-15T03:58:40+00:00",
           "step": "missing_approval",
           "promotion_refused": true,
           "role_unchanged": true
         },
         {
-          "at": "2026-12-14T22:32:59+00:00",
+          "at": "2026-12-15T03:59:01+00:00",
           "step": "review",
           "role_unchanged": true
         },
         {
-          "at": "2026-12-14T22:34:21+00:00",
+          "at": "2026-12-15T04:00:18+00:00",
           "step": "manual_confirmation",
           "original_writer_off": true,
           "operator_confirmed": true,
           "prior_values_retained": 1,
           "new_value_acknowledged": true,
-          "confirmation_to_new_write_s": 20.91
+          "confirmation_to_new_write_s": 21.21
         },
         {
-          "at": "2026-12-14T22:35:28+00:00",
+          "at": "2026-12-15T04:01:20+00:00",
           "step": "power_return",
           "stale_containers_running": 0
         },
         {
-          "at": "2026-12-14T22:35:45+00:00",
+          "at": "2026-12-15T04:01:44+00:00",
           "step": "manual_rejoin",
-          "elapsed_s": 16.85
+          "elapsed_s": 24.49
         },
         {
-          "at": "2026-12-14T22:35:49+00:00",
+          "at": "2026-12-15T04:01:50+00:00",
           "step": "post_rejoin",
           "writer": "b",
           "role_and_health_checked_both": true,
@@ -153,7 +153,7 @@
           "matched_values_per_node": 2
         },
         {
-          "at": "2026-12-14T22:35:52+00:00",
+          "at": "2026-12-15T04:01:57+00:00",
           "step": "post_write",
           "writer": "b",
           "role_and_health_checked_both": true,

@@ -160,10 +160,18 @@ its server would accept writes the promoted node never sees. `up` starts the
 server first (it starts without Keeper; replicated tables are read-only until
 Keeper is there), asks the peer for its role and epoch, and only then starts
 Keeper. If the peer is a lead with an equal or higher epoch, `up` stops a
-Keeper that the runtime's restart policy may already have brought back, and
-exits 1 (s15).
+Keeper that may already be running and exits 1 (s15).
 
-A runtime's own restart can bypass the guard (s06, s15). The generated
+Older direct containers could be restarted without the CLI. For a
+standalone voter we now require an empty read-only bind mount whose
+source exists only during the approved start. Separate recovery and
+normal launches use different sources. Reuse checks the ID, actual
+mount, restart and removal policies and a label bound to the private
+configuration, node name, Keeper store and epoch. A stopped store is
+checked by ID and mounted read-only in an isolated backup helper.
+[Limits and upgrade](operations.md#protect-a-stopped-voter).
+
+The generated
 Quadlet starts the server first and runs `clickduet guard` before Keeper.
 The guard waits for local SQL readiness. It refuses a peer with the wrong
 identity, a newer epoch or a competing lead at the same epoch.
@@ -340,8 +348,19 @@ handshake on `127.0.0.1` (44 bytes). No four-letter command answers that
 question for a learner (see [Upstream findings](#upstream-findings)), and the
 client program takes 15 s to give up on a Keeper without a leader.
 
-`verify` compares the active parts of every replicated table on both nodes:
-name, row count and `hash_of_all_files`, per partition. Replicas that are in
+`verify` selects user `Replicated*MergeTree` tables. It reads
+[`system.tables`](https://clickhouse.com/docs/operations/system-tables/tables)
+for the engine, partition, sorting, primary and sampling keys and
+[`system.columns`](https://clickhouse.com/docs/operations/system-tables/columns)
+for column positions, names, types and default kinds and expressions. In
+[`system.replicas`](https://clickhouse.com/docs/operations/system-tables/replicas)
+both records must have the same Keeper path, different replica names and
+two registered replicas. Two registered replicas can still be unhealthy.
+Use `check` for connectivity. Read the same metadata again before returning
+a match. These reads can miss a change followed by a reversal.
+
+For compatible tables, `verify` compares the name, row count and
+`hash_of_all_files` of active parts per partition. Replicas that are in
 sync have the same parts, so no row is read. When the part sets differ (one
 side has merged further, or a fetch is pending) it falls back to
 `count()` and `sum(cityHash64(*))` per partition. Exit 0 identical, 1

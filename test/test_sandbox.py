@@ -58,6 +58,107 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         return directory
 
+    def test_power_cut_waits_for_both_inspected_ids_and_rechecks_before_confirmation(self):
+        script = r"""
+. test/lib.sh
+a=$(printf "%064d" 1)
+k=$(printf "%064d" 2)
+echo 0 > tries
+fake() {
+  case "$1" in
+    kill) [ "$2" = "$a" ] && [ "$3" = "$k" ];;
+    inspect)
+      case "$4" in
+        "$RIG-a") id=$a;;
+        "$RIG-a-keeper") id=$k;;
+        *) return 1;;
+      esac
+      if [ "$3" = '{{.Id}}' ]; then echo "$id"; return; fi
+      tries=$(cat tries)
+      echo $((tries + 1)) > tries
+      if [ "$tries" = 0 ]; then echo "$id|running"; else echo "$id|exited"; fi;;
+    *) return 1;;
+  esac
+}
+CT=fake
+kill_node a || exit 1
+stopped_a || exit 2
+[ "$(cat tries)" -ge 3 ] || exit 3
+a=$(printf "%064d" 3)
+if stopped_a; then exit 4; fi
+"""
+        result = self.call("bash", "-uc", script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_scenario_selection_is_checked_before_allocating_a_sandbox(self):
+        lib = self.root / "test/lib.sh"
+        lib.write_text("exit 78\n")
+        for name in ("", "s99", "s01 s02", "*", "true", "node_up"):
+            result = self.call("bash", "test/scenarios.sh", "s01", name)
+            self.assertEqual(result.returncode, 2, (name, result.stderr))
+            self.assertIn("unknown scenario", result.stderr)
+        self.assertEqual(self.call("bash", "test/scenarios.sh", "s01").returncode, 78)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_incomplete_scenarios_are_counted_as_failures(self):
+        result = self.call("bash", "-uc", """
+. test/lib.sh
+no_checks() { return 0; }
+partial() { ok "one"; return 1; }
+failing() { bad "failure"; return 1; }
+run_scenario no_checks
+run_scenario partial
+run_scenario failing
+[ "$FAIL" = 3 ] && [ "$PASS" = 1 ]
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_quorum_probe_requires_an_insert_error_and_a_successful_readback(self):
+        result = self.call("bash", "-uc", r"""
+. test/lib.sh
+msg='Code: 319. DB::Exception: Unknown quorum status. (UNKNOWN_STATUS_OF_INSERT)'
+q() { echo "$reply"; return "$rc"; }
+rc=0 reply=1
+for bad in "" "Code: 999. DB::Exception: just another error" "runc: no such container"; do
+  if quorum_readback 1 "$bad"; then exit 1; fi
+done
+if quorum_readback 0 "$msg"; then exit 2; fi
+for reply in "2" "-1" "" "1+1" $'1\n0'; do
+  if quorum_readback 63 "$msg"; then exit 3; fi
+done
+reply=1 rc=1
+if quorum_readback 63 "$msg"; then exit 4; fi
+rc=0
+for reply in 1 0; do
+  [ "$(quorum_readback 63 "$msg")" = "$reply" ] || exit 5
+done
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_receipts_need_distinct_ids_and_a_successful_count(self):
+        script = r"""
+. test/lib.sh
+f="$WORK/list"
+qin() { cat >/dev/null; echo "$reply"; return "$rc"; }
+rc=0 reply=0
+for text in "" "0" "1,2" $'8\n8' "arbitrary"; do
+  echo "$text" > "$f"
+  if have b "$f"; then exit 1; fi
+done
+printf '123\n234\n' > "$f"
+for reply in "" 'n/a' "3" "-1" "1+1" $'2\n2'; do
+  if have b "$f"; then exit 2; fi
+done
+reply=2 rc=1
+if have b "$f"; then exit 3; fi
+rc=0
+for reply in 0 1 2; do
+  [ "$(have b "$f")" = "$reply" ] || exit 4
+done
+"""
+        result = self.call("bash", "-uc", script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_plain_make_clean_never_sweeps_the_checkout_or_host(self):
         result = self.call("make", "clean")
         self.assertEqual(result.returncode, 0, result.stderr)

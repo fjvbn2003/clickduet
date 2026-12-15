@@ -169,9 +169,50 @@ rig_up() {
 linkcut() { $CT network disconnect ${RIG}-link ${RIG}-b; $CT network disconnect ${RIG}-link ${RIG}-b-keeper; }
 linkheal() { $CT network connect --ip $IP_B ${RIG}-link ${RIG}-b; $CT network connect --ip $KIP_B ${RIG}-link ${RIG}-b-keeper; }
 
-# kill_node simulates power loss. start_node deliberately bypasses the normal boot guard.
-kill_node() { $CT kill "${RIG}-$1" "${RIG}-$1-keeper" >/dev/null 2>&1; }
-start_node() { $CT start "${RIG}-$1-keeper" "${RIG}-$1" >/dev/null 2>&1; }
+# kill_node simulates power loss. Only a learner may use a bare runtime restart.
+KILLED_SERVER='' KILLED_KEEPER=''
+kill_node() {
+  local server keeper
+  KILLED_SERVER='' KILLED_KEEPER=''
+  server=$($CT inspect -f '{{.Id}}' "$RIG-$1") || return 1
+  keeper=$($CT inspect -f '{{.Id}}' "$RIG-$1-keeper") || return 1
+  [[ $server =~ ^[a-f0-9]{64}$ && $keeper =~ ^[a-f0-9]{64}$ && $server != "$keeper" ]] || return 1
+  $CT kill "$server" "$keeper" >/dev/null 2>&1 || return 1
+  if [ "$1" = a ]; then KILLED_SERVER=$server; KILLED_KEEPER=$keeper; fi
+}
+
+# A successful signal can precede the runtime's exit event. Wait only on
+# those exact two containers. Missing or replaced members are not proof.
+stopped_a() {
+  local names server keeper i
+  if [ "${1:-}" = removed ]; then
+    names=$($CT ps -a --format '{{.Names}}') || return 1
+    echo "$names" | grep -Fxq "$RIG-b" || return 1
+    echo "$names" | grep -Fxq "$RIG-b-keeper" || return 1
+    if echo "$names" | grep -Eq "^$RIG-a(-keeper)?$"; then return 1; fi
+    return 0
+  fi
+  [ -n "$KILLED_SERVER" ] && [ -n "$KILLED_KEEPER" ] || return 1
+  for ((i=0; i<60; i++)); do
+    server=$($CT inspect -f '{{.Id}}|{{.State.Status}}' "$RIG-a") || return 1
+    keeper=$($CT inspect -f '{{.Id}}|{{.State.Status}}' "$RIG-a-keeper") || return 1
+    [ "${server%|*}" = "$KILLED_SERVER" ] && [ "${keeper%|*}" = "$KILLED_KEEPER" ] || return 1
+    case "${server#*|}-${keeper#*|}" in
+      exited-exited|stopped-exited|exited-stopped|stopped-stopped) return 0;;
+    esac
+    sleep 0.2
+  done
+  return 1
+}
+start_follow() { $CT start "${RIG}-b-keeper" "${RIG}-b" >/dev/null 2>&1; }
+# A failed runtime command can mean many things. Also check the container
+# exists, stays stopped, and its voter never serves writes after `up`.
+blocked_voter() {
+  local keeper="${RIG}-a-keeper" status
+  if $CT start "$keeper" >"$WORK/direct.out" 2>&1; then return 1; fi
+  status=$($CT inspect --format '{{.State.Status}}' "$keeper") || return 1
+  [ "$status" = exited ] || [ "$status" = stopped ]
+}
 
 # keeper_says NODE: what that node's Keeper logged about taking the other node in
 keeper_says() { $CT logs "${RIG}-$1-keeper" 2>&1 | grep -E 'Update was not accepted|not accepted by Raft' | tail -"${2:-3}" | cut -c1-230 | sed 's/^/         /'; }
@@ -188,3 +229,40 @@ ok() { PASS=$((PASS+1)); echo "  ok    $*"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL  $*"; }
 note() { echo "  ..    $*"; }
 check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
+
+# An early return or a scenario with no checks must not silently pass.
+run_scenario() {
+  local before_pass=$PASS before_fail=$FAIL scenario_rc=0
+  "$1" || scenario_rc=$?
+  [ "$FAIL" = "$before_fail" ] || return 0
+  if [ "$scenario_rc" != 0 ]; then
+    bad "$1 returned $scenario_rc before completing"
+  elif [ "$PASS" = "$before_pass" ]; then
+    bad "$1 produced no checks"
+  fi
+}
+
+# Count distinct acknowledged IDs, independently of duplicate stored rows.
+# Refuse an empty trial, duplicate or malformed input, or a failed SQL read.
+have() {
+  local ids count expected
+  expected=$(awk '!/^[1-9][0-9]*$/ || seen[$0]++ { invalid=1 }
+                  END { if (invalid || !NR) exit 1; print NR }' "$2") || return 1
+  ids=$(paste -sd, "$2") || return 1
+  count=$(echo "select uniqExact(id) from app.w where id in ($ids)" | qin "$1") || return 1
+  [[ $count =~ ^(0|[1-9][0-9]*)$ ]] && [ "$count" -le "$expected" ] || return 1
+  echo "$count"
+}
+
+# A client or runtime failure alone says nothing about quorum. A timed-out
+# insert can leave a row on A. Report the observed count, even when zero.
+quorum_readback() {
+  local count
+  [ "$1" != 0 ] || return 1
+  case "$2" in
+    *"Code: 319."*"(UNKNOWN_STATUS_OF_INSERT)"*|*"(TOO_FEW_LIVE_REPLICAS)"*) ;;
+    *) return 1 ;;
+  esac
+  count=$(q a -q 'select count() from app.t where id = 2') || return 1
+  case "$count" in 0|1) echo "$count";; *) return 1;; esac
+}

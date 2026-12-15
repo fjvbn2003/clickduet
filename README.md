@@ -22,6 +22,9 @@ and recover inserts left on a returning server.
 > - **Both sides can accept divergent writes** if the old voter is started
 >   outside the guard or its fence is removed. Pause application traffic,
 >   preserve both histories and inspect `rejoin` and `salvage` before repair.
+>   New direct voting Keepers also block accidental runtime starts.
+>   [Upgrade older containers](docs/operations.md#protect-a-stopped-voter)
+>   and review the [startup and data tests](test/results/verify-scope.md).
 >
 
 > - The original benchmarks used two containers per site on one machine.
@@ -38,22 +41,31 @@ use Kubernetes, there is no shared storage, and nobody will approve a third
 machine for a coordination service. You still want both servers to hold all
 the data and to keep serving when one of them dies.
 
-## Why not ...
+## Choosing a Keeper layout
 
-| Option | Why it does not fit two servers |
+| Option | What happens when one server goes down |
 |---|---|
 | Three ClickHouse Keepers | Needs a third machine. With two of the three on one server, losing that server loses the majority. |
-| Two voting Keepers | A majority of two is two: losing either server stops all writes. Worse than one voter. |
+| Two voting Keepers | A majority needs both servers. Choose this if Keeper must stop committing changes when either server is unavailable. |
 | One Keeper on one server | Losing that server loses Keeper's state. The survivor has data and no replication metadata. |
 | Two independent servers and a `Distributed` table writing to both | No Keeper at all, but nothing repairs a replica that missed writes, and there is no deduplication across them. |
 | Asynchronous copy (`clickhouse-backup`, `remote()` in a cron job) | A second copy, not a second server: it lags by the interval and takes no writes. |
 
 clickduet runs **one voting Keeper and one learner**. The learner gets
 Keeper's log and never votes, so the voter is a majority by itself. When the
-voter's server is lost, `promote` force-recovers the learner into the only
-voter. That this works, and what goes wrong when the old voter returns, was
-measured first; the design follows the measurements
-([docs/design.md](docs/design.md)).
+voter's server is lost, an operator must fence it and check for missing
+writes before deciding whether to run `promote`. The learner may be behind.
+See the [design measurements](docs/design.md).
+
+In a [two-container comparison](test/results/verify-scope.md#keeper-votes)
+A answered `imok` after B stopped in **both** layouts. A fresh client
+could change a Keeper value only when B was a learner. Run `make compare`
+on an isolated host to reproduce this test. Check SQL inserts separately.
+
+During an [insert quorum timeout](test/results/verify-scope.md) the
+client got an error but the row was visible on the remaining server.
+Reconcile the original request ID before retrying. A second insert with
+a different ID could count the event twice.
 
 ## How it works
 
@@ -77,6 +89,10 @@ measured first; the design follows the measurements
 
 ## Quick start
 
+Host ports default to `127.0.0.1`. To connect two hosts, replace the
+example addresses with the private link addresses of your servers.
+[Port settings and upgrades](docs/operations.md#port-settings)
+
 Requirements on each server: Podman or Docker, Python 3.6+, the image
 `clickhouse/clickhouse-server:26.8`. Ports 9000, 9009, 9234 and 9235 open
 between the two servers and to nobody else. `bin/clickduet` is the whole
@@ -87,10 +103,12 @@ tool: copy that one file to both servers and put it on the `PATH`.
 (umask 077; set -C; clickduet secret > pair.secret)
 
 # server 1 (192.0.2.11)
-clickduet up --node-id 1 --role lead   --advertise 192.0.2.11 --peer 192.0.2.12 --secret-file pair.secret
+clickduet up --node-id 1 --role lead   --advertise 192.0.2.11 --peer 192.0.2.12 --secret-file pair.secret \
+  --raft-bind 192.0.2.11 --publish 192.0.2.11:9000:9000 --publish 192.0.2.11:9009:9009
 
 # server 2 (192.0.2.12)
-clickduet up --node-id 2 --role follow --advertise 192.0.2.12 --peer 192.0.2.11 --secret-file pair.secret
+clickduet up --node-id 2 --role follow --advertise 192.0.2.12 --peer 192.0.2.11 --secret-file pair.secret \
+  --raft-bind 192.0.2.12 --publish 192.0.2.12:9000:9000 --publish 192.0.2.12:9009:9009
 
 clickduet status
 clickduet client          # clickhouse-client as the local admin
@@ -131,7 +149,7 @@ To try a partition on a disposable pair, run
 | `up` | Start this node (server and Keeper) and join the pair. A lead whose peer was promoted meanwhile does not start Keeper. |
 | `check [--json] [--max-lag-seconds N]` | Read-only replication checks. Also accepts `--prometheus`. |
 | `status` | Roles, epochs, Keeper membership, read-only tables, queues, and one quorum insert timed end to end. Exit 0 healthy, 1 degraded. |
-| `verify` | Compare the replicated tables of both nodes. Exit 0 identical, 1 different, 2 cannot compare. `--json`. |
+| `verify [--database D] [--require-table D.T]` | Compare replicated tables. Exit 0 for a match, 1 for differences, 2 for an uncovered selection. [Require tables](docs/operations.md#verify-the-expected-tables). `--json`, `--wait N`. |
 | `promote --plan` | Review [the candidate and confirmation procedure](docs/recovery.md) after fencing the old lead. |
 | `rejoin [--wipe]` | Preview making this node follow the peer. Confirm with `--yes`. A rebuild with `--wipe` retains the previous server data and seeds replicated tables on fresh storage. |
 | `salvage` | Count the rows in the set-aside parts that the tables do not have. `--apply` inserts them. |

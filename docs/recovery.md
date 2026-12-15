@@ -63,7 +63,8 @@ one isolated start. A conflicting or invalid peer response still blocks it.
 The override cannot be stored in a unit. Standalone containers use
 `--restart no`. Recreate older containers during maintenance and regenerate
 both Quadlets after role changes. The units check the peer before Keeper
-starts. Raw runtime commands can bypass the guard.
+starts. Never start a container directly. [Check voter startup
+protection](operations.md#protect-a-stopped-voter) and keep the old host fenced.
 
 ### Moving from Quadlet to manual recovery
 

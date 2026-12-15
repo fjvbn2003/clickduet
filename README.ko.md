@@ -18,11 +18,12 @@ ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 �
 >   `INSERT`를 거부합니다. 운영자가 [수동 복구](docs/recovery.ko.md)를 승인해야 합니다.
 > - 이전 주 노드가 성공으로 응답한 INSERT가 팔로워에 없을 수 있습니다. 누락된
 >   쓰기를 확인하려면 별도의 거래 기록이 필요합니다.
-> - **두 주 노드가 동시에 쓰기를 받을 수 있습니다.** 격리를 풀거나 런타임에서
->   직접 이전 컨테이너를 기동하면 쓰기가 갈라집니다. 클라이언트를 격리한 뒤
->   양쪽 백업을 보존하고 `rejoin`과 `salvage` 결과를 검토하세요.
+> - **두 주 노드가 동시에 쓰기를 받을 수 있습니다.** 격리를 풀거나 기동 검사를
+>   우회하면 쓰기가 갈라질 수 있습니다. 클라이언트를 격리하고 양쪽 백업을 보존한 뒤
+>   `rejoin`과 `salvage` 결과를 검토하세요. 새 투표용 Keeper는 실수로 런타임에서
+>   직접 실행한 경우도 차단합니다. [교체 절차](docs/operations.ko.md#정지한-투표-노드-보호)와
+>   [기동 및 데이터 시험](test/results/verify-scope.md#한국어)을 확인하세요.
 >
-
 > - 기존 성능 수치는 한 장비에서 측정했습니다. 두 Linux VM 사이의 호스트
 >   포트, 분산 DDL과 systemd 재시작도 [별도로 확인했습니다](#배포-검증).
 >
@@ -36,21 +37,30 @@ ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 �
 승인되지 않습니다. 그래도 두 서버가 모든 데이터를 갖고, 한 대가 죽어도
 서비스가 이어지기를 바랍니다.
 
-## 다른 방법은 왜 안 되는가
+## Keeper 구성 선택
 
-| 방법 | 서버 두 대에 맞지 않는 이유 |
+| 방법 | 한 대가 멈췄을 때 |
 |---|---|
 | ClickHouse Keeper 세 대 | 세 번째 기계가 필요합니다. 한 서버에 두 대를 올리면 그 서버를 잃을 때 과반도 잃습니다. |
-| 투표하는 Keeper 두 대 | 둘의 과반은 둘입니다. 어느 서버를 잃어도 쓰기가 전부 멈춥니다. 한 대만 투표할 때보다 나쁩니다. |
+| 투표하는 Keeper 두 대 | 둘 모두 있어야 과반입니다. 한 대라도 멈추면 Keeper 변경을 중단해야 할 때 적합합니다. |
 | 한 서버에만 Keeper 한 대 | 그 서버를 잃으면 Keeper 상태가 사라집니다. 남은 서버에는 데이터만 있고 복제 메타데이터가 없습니다. |
 | 독립된 서버 두 대에 `Distributed` 테이블로 양쪽에 쓰기 | Keeper 는 필요 없지만, 쓰기를 놓친 쪽을 고쳐 주는 것이 없고 양쪽에 걸친 중복 제거도 없습니다. |
 | 비동기 복사(`clickhouse-backup`, cron 으로 `remote()`) | 두 번째 서버가 아니라 두 번째 사본입니다. 주기만큼 뒤처지고 쓰기를 받지 못합니다. |
 
 clickduet 은 **투표하는 Keeper 한 대와 learner 한 대**를 띄웁니다. learner 는
 Keeper 로그를 받기만 하고 투표하지 않으므로, 투표자 혼자서 과반입니다. 투표자가
-있는 서버를 잃으면 `promote` 가 learner 를 강제 복구해 유일한 투표자로 만듭니다.
-이것이 실제로 되는지, 옛 투표자가 돌아오면 무엇이 잘못되는지를 먼저 측정했고,
-설계는 그 측정을 따랐습니다([docs/design.md](docs/design.md)).
+있는 서버를 잃으면 운영자가 먼저 해당 서버를 격리하고 누락된 쓰기를 확인한 뒤
+`promote` 실행 여부를 결정합니다. learner가 뒤처졌을 수 있습니다.
+[설계와 측정 결과](docs/design.md)를 참고하세요.
+
+[컨테이너 두 개로 비교](test/results/verify-scope.md#한국어)했을 때 B를 중지해도
+A는 두 구성에서 모두 `imok`로 답했습니다. 새 클라이언트가 Keeper 값을 바꿀 수
+있었던 것은 B가 learner일 때뿐이었습니다. 격리된 시험 장비에서 `make compare`로
+확인할 수 있습니다. SQL 삽입은 별도로 시험하세요.
+
+[두 노드 확인을 기다리다 시간 초과가 난 시험](test/results/verify-scope.md#한국어)에서는
+클라이언트가 오류를 받았는데도 남은 서버에 행이 보였습니다. 다시 보내기 전에
+기존 요청 ID부터 확인하세요. 다른 ID로 보내면 같은 사건이 두 번 집계될 수 있습니다.
 
 ## 동작 방식
 
@@ -75,6 +85,9 @@ Keeper 로그를 받기만 하고 투표하지 않으므로, 투표자 혼자서
 
 ## 빠른 시작
 
+포트는 기본적으로 `127.0.0.1`에만 게시됩니다. 두 서버를 연결할 때는 아래 예시 주소를
+서로 통신할 수 있는 각 서버의 사설망 주소로 바꾸세요. [포트와 업그레이드](docs/operations.ko.md#포트-설정)
+
 서버마다 필요한 것: Podman 또는 Docker, Python 3.6 이상, 이미지
 `clickhouse/clickhouse-server:26.8`. 포트 9000, 9009, 9234, 9235 는 두 서버
 사이에서만 열어 둡니다. 도구는 `bin/clickduet` 파일 하나가 전부입니다. 이
@@ -85,10 +98,12 @@ Keeper 로그를 받기만 하고 투표하지 않으므로, 투표자 혼자서
 (umask 077; set -C; clickduet secret > pair.secret)
 
 # 서버 1 (192.0.2.11)
-clickduet up --node-id 1 --role lead   --advertise 192.0.2.11 --peer 192.0.2.12 --secret-file pair.secret
+clickduet up --node-id 1 --role lead   --advertise 192.0.2.11 --peer 192.0.2.12 --secret-file pair.secret \
+  --raft-bind 192.0.2.11 --publish 192.0.2.11:9000:9000 --publish 192.0.2.11:9009:9009
 
 # 서버 2 (192.0.2.12)
-clickduet up --node-id 2 --role follow --advertise 192.0.2.12 --peer 192.0.2.11 --secret-file pair.secret
+clickduet up --node-id 2 --role follow --advertise 192.0.2.12 --peer 192.0.2.11 --secret-file pair.secret \
+  --raft-bind 192.0.2.12 --publish 192.0.2.12:9000:9000 --publish 192.0.2.12:9009:9009
 
 clickduet status
 clickduet client          # 로컬 관리자 계정의 clickhouse-client
@@ -128,7 +143,7 @@ epoch가 다르면 쓰기 요청을 차단하고 양쪽 서버를 확인합니�
 | `up` | 이 노드(서버와 Keeper)를 띄우고 한 쌍에 합류합니다. 그사이 상대가 승격되었으면 lead 는 Keeper 를 띄우지 않습니다. |
 | `check [--json] [--max-lag-seconds N]` | 읽기 전용 복제 상태 점검. `--prometheus` 출력도 지원합니다. |
 | `status` | 역할, epoch, Keeper 구성원, 읽기 전용 테이블, 복제 큐, 그리고 쿼럼 INSERT 한 건의 왕복 시간. 정상이면 0, 아니면 1 로 끝납니다. |
-| `verify` | 두 노드의 복제 테이블을 비교합니다. 같으면 0, 다르면 1, 비교할 수 없으면 2. `--json`. |
+| `verify [--database D] [--require-table D.T]` | 복제 테이블을 비교합니다. 같은 경우 0, 차이 1, 비교 범위를 확인할 수 없으면 2. [필수 테이블 설정](docs/operations.ko.md#필수-테이블-검증). `--json`, `--wait N`. |
 | `promote --plan` | 기존 주 노드를 격리한 후 [승격 후보와 확인 절차](docs/recovery.ko.md)를 검토합니다. |
 | `rejoin [--wipe]` | 변경 계획을 확인합니다. `--yes`를 지정하면 이 노드가 상대를 따릅니다. `--wipe`는 기존 데이터를 보존하고 새 저장소에서 복제 테이블을 재구성합니다. |
 | `salvage` | 빼 둔 파트 안에서 테이블에 없는 행을 셉니다. `--apply` 는 그 행을 넣습니다. |

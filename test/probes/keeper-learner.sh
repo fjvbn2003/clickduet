@@ -14,10 +14,22 @@
 #       does an emptied old voter then join without a step on the promoted side?
 #
 # Usage: test/probes/keeper-learner.sh [same|newport ...]   (default: both)
+#        test/probes/keeper-learner.sh compare             (voter vs learner on B)
 # The probe REPORTS what Keeper does. The checks marked ok/FAIL say whether Keeper still
 # behaves the way clickduet 0.1.0 assumes; "same" is expected to end with a dead Keeper.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
+if [[ $# = 1 && $1 = compare ]]; then
+  bash test/probes/keeper-learner.sh compare voter && bash test/probes/keeper-learner.sh compare learner
+  exit $?
+fi
+if [[ $# = 2 && $1 = compare && ( $2 = voter || $2 = learner ) ]]; then
+  export CLICKDUET_IMAGE=docker.io/clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
+else
+  for choice in "$@"; do
+    [[ $choice = same || $choice = newport ]] || { echo "unknown probe" >&2; exit 2; }
+  done
+fi
 . test/lib.sh
 
 D="$WORK/probe"
@@ -195,6 +207,15 @@ p5_p6() { # p5_p6 same|newport
   line 1; line 2
   echo "  promoted Keeper mntr: $(flw 2 mntr | grep -E 'zk_followers|zk_synced' | tr '\n\t' ' =')"
 }
+
+if [[ ${1:-} = compare ]]; then
+  . test/probes/votes.sh
+  "$CT" image inspect "$IMG" >/dev/null 2>&1 || "$CT" pull "$IMG" >/dev/null || exit 1
+  echo "Keeper $2, $("$CT" --version), $IMG"
+  "$CT" run --rm --entrypoint /usr/bin/clickhouse "$IMG" keeper --version || exit 1
+  compare_votes "$2" || { echo "Could not confirm the $2 outcome" >&2; exit 1; }
+  exit 0
+fi
 
 echo "# clickduet Keeper probes (s00)"
 echo "# started:  $(date -u +%Y-%m-%dT%H:%M:%SZ)"

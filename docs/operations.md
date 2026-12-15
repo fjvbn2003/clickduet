@@ -33,6 +33,59 @@ The local state file is compared with running server macros. The probe checks di
 - `lag_seconds` is the maximum absolute delay across the replicated tables. The default ceiling is 59 seconds. A nonempty queue alone does not trip the threshold.
 - Configure the same `--name` and `--conf` as at startup. If the local server is unavailable the probe may be unable to query the peer through it.
 
+## Verify the expected tables
+
+Pause application writes and schema changes. Get the required names from
+a trusted deployment record. For example, the service may need both an
+orders table and its audit history.
+
+```sh
+bin/clickduet check --json
+bin/clickduet verify --database shop --require-table shop.orders \
+  --require-table shop.audit --wait 60 --json
+```
+
+Repeat `--database` to filter databases and `--require-table` for each
+mandatory table. Supply exact names with one dot between components.
+Every other eligible table in the selected databases is still compared.
+Without `--database`, all eligible databases are in scope.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Selected checks matched, including any required tables. An existing table may have zero rows. |
+| 1 | The comparison can report a difference, including a table visible on only one side. Inspect diagnostics and status. |
+| 2 | Cannot compare. Check for a named database without a user `Replicated*MergeTree` table, an empty selection, a required table missing from both nodes or a read error. |
+
+The `structure` array names each incompatible table and its reasons.
+`table_definition` covers engine and keys. `columns` covers positions, names,
+types and defaults. `keeper_path`, `replica_name` and `replica_count` flag a
+different Keeper path, a shared replica name or a count other than two.
+An attached replica can be offline. Check the actual Keeper endpoints,
+replication queues, TTL, projections and full DDL separately.
+
+The reads are independent. A change followed by a reversal may be missed.
+Aggregate hashes can collide. Compare acknowledged writes and business
+invariants separately before resuming traffic. A match never changes the
+writer. See [tested failure cases](../test/results/verify-scope.md).
+
+## Resolve an uncertain insert
+
+With `insert_quorum = 2` a timeout can mean that one server has the row.
+In [s17](scenarios.md#s17-insert_quorum--2) the client got code 319 while
+the row was already on A. A failed request can also leave no row.
+
+1. Give each write a stable application ID. Save the intended payload and ID
+   outside the pair before sending. Keep a timed-out operation pending.
+2. Pause retries for that ID. Query both local tables by ID when safe, compare
+   the payload and reconcile again after replication settles. A stale or
+   unreachable B cannot establish absence. If two rows match or the payload
+   differs, stop and investigate.
+3. Use an application idempotency check. For a retry that relies on ClickHouse
+   [insert deduplication](https://clickhouse.com/docs/guides/developer/deduplicating-inserts-on-retries),
+   verify the settings and window first. Reuse identical blocks and the same
+   token for that operation only. Check downstream views separately. If the
+   outcome is still unknown, keep it in the reconciliation queue.
+
 ## Collect from a scheduler
 
 With [Duet Lab](https://github.com/fjvbn2003/duet-lab) checked out alongside this repository, run the following once a minute as the same operator. Use a private writable directory already configured in node_exporter and readable by the exporter.
@@ -65,7 +118,45 @@ Each server must recognize its own [distributed DDL tasks](https://github.com/Cl
 
 Before upgrading an existing pair, pause writers and DDL, inspect `system.distributed_ddl_queue`, and resolve unfinished tasks. Back up both volumes and both configuration directories. Recreate containers using the saved configuration and volumes (`down`, then `up` for directly managed nodes). Restart one host at a time, confirm health between hosts, then test DDL on a scratch database. Inspect actual schemas before retrying a timed-out DDL.
 
-For a Podman node set up with `up`, the generated `quadlet` units require the existing voter to check the peer before starting. Stop directly managed containers before handing control to systemd. Use one supervisor per node. After role or epoch changes regenerate both units and reload systemd. An ordinary runtime restart can bypass the guard.
+For a Podman node set up with `up`, the generated `quadlet` units require the existing voter to check the peer before starting. Stop directly managed containers before handing control to systemd. Use one supervisor per node. After role or epoch changes regenerate both units and reload systemd. Do not use runtime commands to start the containers.
+
+## Protect a stopped voter
+
+Use `up` for direct containers. During launch it creates a private,
+empty directory under `--conf` named `.keeper-start` for the voting Keeper
+or `.keeper-recovery` during recovery. The required read-only bind at
+`/run/clickduet-start` loses its host source immediately after the
+runtime call. A completed operation leaves no startup directory.
+This does not lock the server or learner. A privileged user, an old
+container or service, a copied volume or a false fencing declaration
+can defeat the protection. Always isolate both network and power paths.
+
+1. For an upgrade use a healthy pair. Stop application reads and writes
+   and DDL. Confirm the epoch and all required tables on both nodes.
+   Take and test independent backups. Preserve the saved configurations,
+   all volumes, image IDs and logs. Confirm a single supervisor per host.
+2. Replace older direct containers one node at a time, learner first.
+   Run `down`, check the exact IDs are gone, then `up` with the existing
+   name, configuration and runtime. The original volumes must remain.
+   Never use `--wipe` or an isolated start to pass an upgrade check.
+3. Require `status` and `verify --require-table database.table --wait 60`
+   for your actual inventory before moving to the voter. Budget downtime
+   during voter restart. Repeat the checks. Local SQL availability alone
+   is insufficient. Normal join also waits for the canary and writable
+   local replicated tables. A writable session cannot prove that every
+   row arrived. Reconcile client records before reopening traffic.
+4. For user services, follow the [Quadlet procedure](recovery.md#moving-from-quadlet-to-manual-recovery).
+   Each generated Keeper unit guards its own start. A direct and a managed
+   start must never race on the same storage.
+
+Use paths visible to a local runtime, without commas, double quotes or
+newlines. A killed CLI, power loss or runtime timeout may leave an
+operation in doubt. Isolate traffic. Disable other supervisors and
+confirm no outstanding operation or delayed runtime request. Check both
+actual processes, IDs, epochs, mounts and logs. Never create either
+directory by hand. Only the owner may use `rmdir` on a confirmed,
+abandoned empty directory. Stop if it is a link, changed or nonempty.
+A missing path or failed command cannot prove that a host is fenced.
 
 ## Rehearse first
 
@@ -98,3 +189,42 @@ both live identities, epochs and application records. Reconcile changes and
 verify backups before choosing a survivor. A higher epoch cannot establish
 that all acknowledged writes survived. A timeout never identifies the
 authoritative node or grants permission to promote it.
+
+## Port settings
+
+New installations publish to `127.0.0.1` by default (9000, 8123, 9009, 9181, 9234/9235).
+For replication across hosts, use the private IPs shown in the
+[quick start](../README.md#quick-start) with your own link addresses.
+An explicit `--publish` list replaces all default server mappings.
+A port mapping without the host IP can publish on every interface.
+
+For Keeper, set `--raft-bind` to the private link address independently.
+The example publishes 9000 and 9009, omits HTTP 8123 and keeps the
+Keeper client port 9181 local to the host. Allow only the peer on both
+9234 and 9235 because the active Raft port changes with the epoch.
+Protect plaintext traffic with a private encrypted link.
+
+`--run-arg`, `--server-run-arg` and `--keeper-run-arg` take a limited
+set of options with values, including `--add-host`, `--network`, `--user`,
+`--memory`, `--cpus` and `--ulimit`. See `EXTRA_OPTIONS` in the executable
+for the full list. Extra options cannot replace the container, name,
+restart policy, entry point or published ports. The check includes saved
+options. Host networking is unsupported.
+
+Existing nodes retain their mappings. Passing different port settings to
+`up` stops the operation. During a healthy maintenance window freeze
+traffic, verify both copies and backups and save the private `state.json`.
+Work one node at a time, learner first. Stop the managing service or
+remove direct containers with `down`. Review and edit only `publish` and `raft_bind`
+in that file. Preserve its owner and permissions. Review `up --dry-run`
+or `quadlet --dry-run` and recreate using the same supervisor. For units,
+regenerate them and reload the user manager. Confirm peer connectivity
+and data before changing the other node.
+
+Inspect the runtime's `port` output, firewall and container network routes.
+Allow only intended clients and the peer. Loopback publication alone
+cannot isolate local users or containers sharing a bridge.
+[Docker before 28.0.0](https://docs.docker.com/engine/network/port-publishing/)
+also allowed access to localhost publications from the same L2 network.
+Check [Podman port settings](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
+when using Podman.

@@ -58,7 +58,9 @@ the steps to reproduce.
   servers, and allow port 9000 from the peer and your applications only.
 - **No TLS between the nodes in 0.1.0.** Queries (9000), part transfer (9009)
   and Raft travel unencrypted. Use a private link, or a tunnel such as
-  WireGuard between the two servers. Neither was measured.
+  WireGuard between the two servers. The [two-host trials](test/results/operations.md)
+  used WireGuard. [New port defaults](docs/operations.md#port-settings) use
+  loopback. Check older saved configurations independently.
 - **The processes run as root inside their containers.** clickduet starts the
   `clickhouse` binary directly (it does not use the image's entrypoint script,
   which needs a shell) and keeps the data under `/duet`, a path the image does

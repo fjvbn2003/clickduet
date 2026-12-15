@@ -3,6 +3,8 @@
 > **Historical test output.** Command lines and boot settings in these logs
 > refer to the versions listed below. Use the current [recovery guide](recovery.md)
 > for fencing, confirmation, restarts and rejoining.
+> [Current tests](../test/results/verify-scope.md) supersede the
+> historical direct startup examples. Use a disposable pair only.
 
 `test/scenarios.sh` starts two nodes with the real `clickduet up`, breaks
 them, and prints what it measured. `test/probes/keeper-learner.sh` does the

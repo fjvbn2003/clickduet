@@ -103,6 +103,12 @@ def load_state(args, must=True):
     with open(path) as f:
         st = json.load(f)
     st["conf"] = conf_dir(args)
+    if getattr(args, "cmd", None) in ("up", "quadlet"):
+        if ((args.publish is not None and st.get("publish") != args.publish)
+                or (args.raft_bind is not None and st.get("raft_bind") != args.raft_bind)):
+            die("options differ from saved port mappings. Inspect state.json and review the maintenance procedure", 1)
+    if getattr(args, "cmd", None) in ("up", "guard", "quadlet", "promote", "rejoin"):
+        check_launch_args(st)
     return st
 
 
@@ -584,6 +590,74 @@ def server_cmd(st):
     return cmd + ["--entrypoint", BIN, st["image"], "server", "--config-file=/etc/clickhouse-server/config.xml"]
 
 
+LAUNCH_LABEL = "io.github.fjvbn2003.clickduet.keeper-launch"
+
+
+def launch_source(st, recover=False):
+    root = os.path.realpath(st["conf"])
+    if any(char in root for char in (",", '"', "\r", "\n")):
+        die("the Keeper configuration path cannot be represented as a bind mount", 1)
+    return os.path.join(root, ".keeper-recovery" if recover else ".keeper-start")
+
+
+def launch_label(st, recover=False):
+    fields = (launch_source(st, recover), st["name"], st["keeper_data"], st["epoch"])
+    return "v1-" + hashlib.sha256(json.dumps(fields).encode("utf-8")).hexdigest()
+
+
+@contextlib.contextmanager
+def keeper_launch(st, recover=False):
+    """Make a required bind source available only during an approved start.
+
+    Unlike -v, --mount does not create a missing source. The running
+    container keeps an empty read-only mount. This prevents accidental
+    runtime restarts, not an administrator with control of the host.
+    """
+    if not recover and st["role"] != "lead":
+        yield
+        return
+    path = launch_source(st, recover)
+    try:
+        os.mkdir(path, 0o700)
+        before = os.lstat(path)
+    except OSError:
+        die("cannot create the Keeper start directory. Isolate clients and inspect the private "
+            "configuration for leftovers before retrying.", 1)
+    try:
+        yield
+    finally:
+        try:
+            if not os.path.samestat(before, os.lstat(path)):
+                raise OSError("start directory was replaced")
+            os.rmdir(path)
+        except OSError:
+            die("cannot disarm Keeper startup. Isolate this host and inspect the start directory.", 1)
+
+
+def launch_keeper(st, recover=False):
+    cmd = keeper_cmd(st, recover)
+    with keeper_launch(st, recover):
+        start(cmd, "Keeper in recovery mode" if recover else "the Keeper container")
+
+
+def stopped_voter(st, name):
+    template = ('{{.Id}}|{{.State.Status}}|{{index .Config.Labels "%s"}}|{{.HostConfig.AutoRemove}}|'
+                '[{{.HostConfig.RestartPolicy.Name}}]|{{json .Mounts}}') % LAUNCH_LABEL
+    rc, out, _ = run([st["runtime"], "container", "inspect", "--format", template, name], timeout=20)
+    try:
+        cid, state, label, remove, restart, mounts = out.rstrip("\n").split("|", 5)
+        marker, = (m for m in json.loads(mounts) if m["Destination"] == "/run/clickduet-start")
+        if (not rc and len(out.splitlines()) == 1 and re.fullmatch("[0-9a-f]{64}", cid)
+                and state in ("exited", "stopped", "created", "configured") and label == launch_label(st)
+                and remove == "false" and (restart == "[no]" or (st["runtime"] == "podman" and restart == "[]"))
+                and marker["Type"] == "bind" and marker["Source"] == launch_source(st) and marker["RW"] is False):
+            return cid
+    except (ValueError, TypeError, KeyError, RecursionError):
+        pass
+    die("the stopped Keeper does not match this launch configuration. Preserve its logs, inspect "
+        "the epoch and backups, then recreate the containers after review. Do not restart it directly.", 1)
+
+
 def keeper_cmd(st, recover=False):
     # A normal Keeper might also have lost leadership while offline. All
     # subsequent starts must run the boot guard or an operator's recovery.
@@ -593,6 +667,9 @@ def keeper_cmd(st, recover=False):
         port = raft_port(st["epoch"])
         cmd += ["-p", "%s%d:%d" % (st["raft_bind"] + ":" if st["raft_bind"] else "", port, port)]
     cmd += list(st.get("keeper_run_args") or [])
+    if st["role"] == "lead" or recover:
+        cmd += ["--mount", "type=bind,src=%s,dst=/run/clickduet-start,ro" % launch_source(st, recover),
+                "--label", LAUNCH_LABEL + "=" + launch_label(st, recover)]
     cmd += ["-v", mount(st["keeper_data"], KDATA), "-v", mount(st["conf"] + "/keeper", KEEPER_CONF, True)]
     cmd += ["--entrypoint", BIN, st["image"], "keeper", "--config-file=%s/keeper.xml" % KEEPER_CONF]
     return cmd + (["--force-recovery"] if recover else [])
@@ -685,9 +762,13 @@ def start_keeper(st, seconds=120, need_leader=True):
     name = st["name"] + "-keeper"
     status, _ = container_state(st, name)
     if status is None:
-        start(keeper_cmd(st), "the Keeper container")
+        launch_keeper(st)
     elif status != "running":
-        run([st["runtime"], "start", name], timeout=60)
+        target = stopped_voter(st, name) if st["role"] == "lead" else name
+        with keeper_launch(st):
+            rc, _, _ = run([st["runtime"], "start", target], timeout=60)
+        if rc:
+            die("could not start the stopped Keeper. Inspect the runtime and the saved configuration.", 1)
     if not need_leader:
         return True
     return bool(wait_for(lambda: keeper_serving(st), seconds, 0.3))
@@ -704,34 +785,65 @@ def remove_stopped(st, name):
         die("cannot remove the stopped container %s (%s). Recovery halted." % (name, err.strip()), 1)
 
 
-def backup_keeper(st, tag, offline=False, source_id=None):
-    """Keep the log and snapshots even if down already removed the container."""
-    rt, name = st["runtime"], source_id or st["name"] + "-keeper"
-    if offline:
+def check_stopped_store(st, source_id):
+    """Match the exact stopped container to the volume we are about to copy."""
+    template = "{{.Id}}|{{.State.Status}}|{{json .Mounts}}"
+    rc, out, _ = run([st["runtime"], "container", "inspect", "--format", template, source_id], timeout=30)
+    try:
+        cid, status, mounts = out.split("|", 2)
+        if rc or cid != source_id or status not in ("exited", "stopped", "created", "configured"):
+            raise ValueError()
+        store, = (m for m in json.loads(mounts) if m["Destination"] == KDATA)
         volume = st["keeper_data"]
         if volume.startswith("/"):
-            return None   # empty_store moves the entire host directory aside
+            if (store["Type"] != "bind" or not os.path.isdir(volume)
+                    or os.path.realpath(store["Source"]) != os.path.realpath(volume)):
+                raise ValueError()
+        elif store["Type"] != "volume" or store["Name"] != volume:
+            raise ValueError()
+    except (TypeError, KeyError, ValueError):
+        die("cannot match the stopped Keeper to the configured store. Preserve both and inspect mounts.", 1)
+
+
+def backup_keeper(st, tag, offline=False, source_id=None):
+    """Copy the confirmed store without reopening the stopped voter's launch mount."""
+    rt, volume = st["runtime"], st["keeper_data"]
+    if not offline:
+        if not source_id:
+            die("missing stopped Keeper identity", 1)
+        check_stopped_store(st, source_id)
+    elif volume.startswith("/"):
+        return None   # empty_store moves the entire host directory aside
+    if not volume.startswith("/"):
         rc, _, err = run([rt, "volume", "inspect", volume], timeout=30)
         if rc:
-            if "no such volume" in err.lower():
+            if offline and "no such volume" in err.lower():
                 return None   # rejoining after loss of both disks
             die("cannot inspect Keeper volume %s (%s)" % (volume, err.strip()), 1)
-        # This container is never started. No Keeper can write the old log.
-        name = "clickduet-backup-" + secrets.token_hex(8)
-        rc, _, err = run([rt, "create", "--name", name, "--network", "none", "--pull=never",
-                          "-v", mount(volume, KDATA, ro=True), "--entrypoint", BIN, st["image"], "--version"], timeout=60)
-        if rc:
-            die("cannot open the Keeper volume for backup (%s)" % err.strip(), 1)
+    # A stopped container's other mounts can no longer be opened by Docker cp.
+    # Never start the helper or re-arm the original container to copy files.
+    name = "clickduet-backup-" + secrets.token_hex(8)
+    rc, out, err = run([rt, "create", "--name", name, "--network", "none", "--pull=never",
+                        "-v", mount(volume, KDATA, ro=True), "--entrypoint", BIN, st["image"], "--version"], timeout=60)
+    helper = out.strip()
+    if rc or not re.fullmatch("[0-9a-f]{64}", helper):
+        die("cannot open the Keeper volume for backup (%s)" % err.strip(), 1)
     try:
         dest = tempfile.mkdtemp(prefix="keeper-backup-%s-%s-" % (tag, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())),
                                 dir=st["conf"])
-        rc, _, err = run([rt, "cp", "%s:%s/." % (name, KDATA), dest], timeout=600)
+        rc, _, err = run([rt, "cp", "%s:%s/." % (helper, KDATA), dest], timeout=600)
         if rc:
             die("could not back up Keeper (%s). Source retained. Incomplete copy in %s." % (err.strip(), dest), 1)
+        if not offline:
+            check_stopped_store(st, source_id)
+            if not any(stat.S_ISREG(entry.st_mode) and entry.st_size > 0
+                       for folder in ("log", "snapshots")
+                       for root, _, files in os.walk(os.path.join(dest, folder))
+                       for entry in (os.lstat(os.path.join(root, f)) for f in files)):
+                die("Keeper backup has no log or snapshot files. Source retained. Inspect %s." % dest, 1)
         return dest
     finally:
-        if offline:
-            remove_stopped(st, name)
+        remove_stopped(st, helper)
 
 
 def rebuild_destination(st, requested):
@@ -836,10 +948,48 @@ def cpu_check(args):
 
 # ---------------------------------------------------------------- up, join, down
 
+# Extra runtime flags must not override container identity, restart policy,
+# port publishing, the command or the startup mount. Keep common resource
+# controls and the per-container addresses used by isolated test pairs.
+EXTRA_OPTIONS = frozenset("""
+    --network --add-host --hostname --dns --dns-search --dns-option
+    --user --group-add --userns --cap-drop --cpus --cpuset-cpus --cpu-shares
+    --memory --memory-reservation --memory-swap --pids-limit --shm-size
+    --ulimit --log-driver --log-opt --blkio-weight
+""".split())
+
+
+def check_launch_args(st):
+    networks = list(st.get("networks") or [])
+    for key in ("run_args", "server_run_args", "keeper_run_args"):
+        items = st.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(v, str) for v in items):
+            die("invalid saved runtime options. Review the managed container configuration")
+        args = iter(items)
+        for arg in args:
+            opt, sep, value = arg.partition("=")
+            if opt not in EXTRA_OPTIONS:
+                die("unsupported runtime option for a managed container. See the operations guide")
+            if not sep:
+                value = next(args, "")
+            if not value or value.startswith("-") or any(c in value for c in ("\n", "\r", "\0")):
+                die("expected an explicit value for each managed runtime option")
+            if opt == "--network":
+                networks.append(value)
+    for network in networks:
+        if (not isinstance(network, str) or not network or
+                re.match(r"^(?:name=)?(?:host|container|ns)(?:[:,=]|$)", network) or
+                any(c in network for c in ("\n", "\r", "\0"))):
+            die("managed containers need their own network namespace")
+
+
 def split_arg(values):
     out = []
     for v in values or []:
-        out += shlex.split(v)
+        try:
+            out += shlex.split(v)
+        except ValueError:
+            die("invalid quoting in a managed runtime option")
     return out
 
 
@@ -863,13 +1013,16 @@ def new_state(args):
           "hosts": {str(me): args.advertise, str(other): args.peer},
           "keeper_hosts": {str(me): args.advertise_keeper or args.advertise, str(other): args.peer_keeper or args.peer},
           "networks": args.network or [args.name + "-net"],
-          "publish": args.publish if args.publish is not None else ["9000:9000", "8123:8123", "9009:9009"],
-          "keeper_port": args.keeper_port, "raft_bind": args.raft_bind,
+          "publish": args.publish or ["127.0.0.1:%d:%d" % (p, p) for p in (9000, 8123, 9009)],
+          "keeper_port": args.keeper_port, "raft_bind": "127.0.0.1" if args.raft_bind is None else args.raft_bind,
           "data": args.data or args.name + "-data", "keeper_data": args.keeper_data or args.name + "-keeper-data",
           "run_args": split_arg(args.run_arg), "server_run_args": split_arg(args.server_run_arg),
           "keeper_run_args": split_arg(args.keeper_run_arg), "low_memory": bool(args.low_memory),
           "init_retry": args.init_retry,
           "conf": conf_dir(args)}
+    check_launch_args(st)
+    if not st["raft_bind"]:
+        die("--raft-bind requires an explicit address or 'none'")
     return st, secret
 
 
@@ -1019,6 +1172,19 @@ def own_tables(st):
     return err
 
 
+def local_tables_ready(st):
+    """SQL can answer before replicated tables have attached to Keeper."""
+    query = ("SELECT (SELECT count() FROM system.tables WHERE engine LIKE 'Replicated%%MergeTree'), "
+             "count(), countIf(is_readonly OR is_session_expired), "
+             "countIf(database = '%s' AND table = 'canary') FROM system.replicas" % OWN_DB)
+    try:
+        row, = sql(st, query, timeout=20)
+        expected, present, blocked, canaries = map(int, row)
+        return expected == present and present > 0 and blocked == 0 and canaries == 1
+    except (SqlError, TypeError, ValueError):
+        return False
+
+
 def cmd_join(args, st=None):
     st = st or load_state(args)
     if not wait_for(lambda: server_ready(st), args.start_timeout, 0.3):
@@ -1038,6 +1204,10 @@ def cmd_join(args, st=None):
         except SqlError as e:
             say("could not read the peer's table list (%s); run `clickduet join` again later" % e.short())
             return 1
+    if not wait_for(lambda: local_tables_ready(st), args.start_timeout, 0.5):
+        say("SQL answered but local replicated tables did not become writable. "
+            "Keep traffic isolated, inspect Keeper and system.replicas, and retry join.")
+        return 1
     say("node %d (%s, epoch %d) is up: ClickHouse replica n%d, Keeper %s on Raft port %d%s"
         % (st["node"], st["role"], st["epoch"], st["node"], "voter" if st["role"] == "lead" else "learner",
            raft_port(st["epoch"]), "; created %d table(s) the peer has" % seeded if seeded else ""))
@@ -1324,17 +1494,90 @@ PARTS_Q = ("SELECT database, table, partition_id, name, rows, hash_of_all_files 
 def parts_map(rows):
     """{(db, table): {partition: {part name: (rows, hash)}}}"""
     m = {}
-    for db, tbl, part_id, name, nrows, h in rows:
-        m.setdefault((db, tbl), {}).setdefault(part_id, {})[name] = (int(nrows), h)
+    for row in rows:
+        if len(row) != 6 or not all(row) or not re.fullmatch("[0-9]{1,20}", row[4]):
+            raise SqlError("verification", "incomplete part record")
+        db, tbl, part_id, name, nrows, h = row
+        parts = m.setdefault((db, tbl), {}).setdefault(part_id, {})
+        if name in parts:
+            raise SqlError("verification", "duplicate part record")
+        parts[name] = (int(nrows), h)
     return m
 
 
-def tables_list(rows):
-    return set((r[0], r[1]) for r in rows)
+# Compare properties that describe the rows, not local object IDs. A matched
+# pair of empty parts lists alone tells us nothing about schema or replication.
+USER_DBS = "database NOT IN (" + ", ".join(qs(d) for d in SYSTEM_DBS) + ")"
+TABLES_Q = ("SELECT database, name, engine, partition_key, sorting_key, primary_key, sampling_key "
+            "FROM %s WHERE engine LIKE 'Replicated%%MergeTree' AND " + USER_DBS)
+COLUMNS_Q = ("SELECT database, table, position, name, type, default_kind, default_expression "
+             "FROM %s WHERE " + USER_DBS)
+PATHS_Q = "SELECT database, table, zookeeper_path, replica_name, total_replicas FROM %s WHERE " + USER_DBS
 
 
-TABLES_Q = ("SELECT database, name FROM %s WHERE engine LIKE 'Replicated%%MergeTree' AND database NOT IN ("
-            + ", ".join(qs(d) for d in SYSTEM_DBS) + ")")
+def definitions(st, want, remote=False):
+    side = "peer" if remote else "local"
+
+    def read(query, table):
+        if remote:
+            return peer_sql(st, query % ("clusterAllReplicas('{peer}', system." + table + ")"))
+        return sql(st, query % ("system." + table))
+
+    tables = {}
+    for row in read(TABLES_Q, "tables"):
+        if len(row) != 7 or not all(row[:3]):
+            raise SqlError(side, "incomplete table definition")
+        key = tuple(row[:2])
+        if want and key[0] not in want:
+            continue
+        if key in tables:
+            raise SqlError(side, "ambiguous table definition")
+        tables[key] = tuple(row[2:])
+    if not tables:
+        return {}
+
+    columns = {key: {} for key in tables}
+    for row in read(COLUMNS_Q, "columns"):
+        if len(row) != 7:
+            raise SqlError(side, "incomplete column definition")
+        key = tuple(row[:2])
+        if key not in tables:
+            continue
+        order = row[2]
+        if not order.isdigit() or order in columns[key] or not all(row[3:5]):
+            raise SqlError(side, "ambiguous column order or definition")
+        columns[key][order] = tuple(row[3:])
+
+    replicas = {}
+    for row in read(PATHS_Q, "replicas"):
+        if len(row) != 5:
+            raise SqlError(side, "incomplete replication record")
+        key = tuple(row[:2])
+        if key not in tables:
+            continue
+        if key in replicas or not all(row[2:]) or not row[4].isdigit():
+            raise SqlError(side, "ambiguous replication record")
+        replicas[key] = tuple(row[2:])
+    if replicas.keys() != tables.keys() or not all(columns.values()):
+        raise SqlError(side, "missing column or replication metadata")
+    return {key: (tables[key], columns[key], replicas[key]) for key in tables}
+
+
+def definition_diff(a, b):
+    reasons = []
+    if a[0] != b[0]:
+        reasons.append("table_definition")
+    if a[1] != b[1]:
+        reasons.append("columns")
+    path_a, name_a, count_a = a[2]
+    path_b, name_b, count_b = b[2]
+    if path_a != path_b:
+        reasons.append("keeper_path")
+    if name_a == name_b:
+        reasons.append("replica_name")
+    if count_a != "2" or count_b != "2":
+        reasons.append("replica_count")
+    return reasons
 
 
 def content(st, db, tbl, part_id, where):
@@ -1342,21 +1585,31 @@ def content(st, db, tbl, part_id, where):
     src = "%s.%s" % (qi(db), qi(tbl)) if where == "local" else "clusterAllReplicas('{peer}', %s, %s)" % (qi(db), qi(tbl))
     q = "SELECT count(), sum(cityHash64(*)) FROM %s WHERE _partition_id = %s" % (src, qs(part_id))
     r = sql(st, q, timeout=3600) if where == "local" else peer_sql(st, q, timeout=3600)
+    if len(r) != 1 or len(r[0]) != 2 or not all(re.fullmatch("[0-9]{1,20}", n) for n in r[0]):
+        raise SqlError(where, "invalid partition aggregate")
     return (int(r[0][0]), r[0][1])
 
 
-def compare(st, want):
-    here_t = tables_list(sql(st, TABLES_Q % "system.tables"))
-    peer_t = tables_list(peer_sql(st, TABLES_Q % "clusterAllReplicas('{peer}', system.tables)"))
+def compare(st, want, required=()):
+    local = definitions(st, want)
+    remote = definitions(st, want, remote=True)
+    selected = local.keys() | remote.keys()
+    if not selected or want - {db for db, _ in selected}:
+        raise SqlError("verification", "no visible replicated tables for the requested scope. Check --database and access")
+    if set(required) - selected:
+        raise SqlError("verification", "a required table is missing from both replicated table lists")
     here = parts_map(sql(st, PARTS_Q % "system.parts", timeout=300))
     peer = parts_map(peer_sql(st, PARTS_Q % "clusterAllReplicas('{peer}', system.parts)", timeout=300))
-    keep = (lambda k: not want or k[0] in want)
-    res = {"tables": 0, "rows": 0, "only_here": sorted(k for k in here_t - peer_t if keep(k)),
-           "only_peer": sorted(k for k in peer_t - here_t if keep(k)), "diff": {}, "files": 0}
-    for key in sorted(k for k in here_t & peer_t if keep(k)):
+    res = {"tables": 0, "rows": 0, "only_here": sorted(local.keys() - remote.keys()),
+           "only_peer": sorted(remote.keys() - local.keys()), "structure": {}, "diff": {}, "files": 0}
+    for key in sorted(local.keys() & remote.keys()):
         res["tables"] += 1
         a, b = here.get(key, {}), peer.get(key, {})
         res["rows"] += sum(v[0] for p in a.values() for v in p.values())
+        reasons = definition_diff(local[key], remote[key])
+        if reasons:
+            res["structure"][key] = reasons
+            continue
         for part_id in sorted(set(a) | set(b)):
             if a.get(part_id) == b.get(part_id):
                 continue
@@ -1371,26 +1624,40 @@ def compare(st, want):
                     ca[0], cb[0], "" if ca[0] != cb[0] else "; same count, different content")))
             else:
                 res["files"] += 1
+    # Detect DDL and membership changes while reading parts. Callers still
+    # need to quiesce writers for a final comparison across two servers.
+    if identical(res) and (definitions(st, want) != local or definitions(st, want, remote=True) != remote):
+        raise SqlError("verification", "replicated table metadata changed during comparison")
     return res
 
 
 def identical(res):
-    return not (res["only_here"] or res["only_peer"] or res["diff"])
+    return not (res["only_here"] or res["only_peer"] or res["structure"] or res["diff"])
+
+
+def required_table(text):
+    parts = text.split(".")
+    if len(parts) != 2 or any(not p or p.strip() != p or not p.isprintable() for p in parts):
+        raise argparse.ArgumentTypeError("expected database.table")
+    return tuple(parts)
 
 
 def cmd_verify(args):
     st = load_state(args)
-    end = time.time() + args.wait
+    end = time.monotonic() + args.wait
     while True:
         try:
-            res = compare(st, set(args.database or []))
+            res = compare(st, set(args.database or []), args.require_table)
         except SqlError as e:
-            if time.time() >= end:
-                say("CANNOT COMPARE: %s" % e.short())
+            if time.monotonic() >= end:
+                if args.json:
+                    say(json.dumps({"identical": False, "error": "cannot_compare"}))
+                else:
+                    say("CANNOT COMPARE: %s" % e.short())
                 return 2
             time.sleep(1)
             continue
-        if identical(res) or time.time() >= end:
+        if identical(res) or time.monotonic() >= end:
             break
         time.sleep(1)
     good = identical(res)
@@ -1398,6 +1665,8 @@ def cmd_verify(args):
         say(json.dumps({"identical": good, "tables": res["tables"], "rows": res["rows"],
                         "only_here": ["%s.%s" % k for k in res["only_here"]],
                         "only_peer": ["%s.%s" % k for k in res["only_peer"]],
+                        "structure": [{"database": k[0], "table": k[1], "reasons": v}
+                                      for k, v in res["structure"].items()],
                         "diff": {"%s.%s" % k: [list(x) for x in v] for k, v in res["diff"].items()},
                         "partitions_same_rows_different_parts": res["files"]}))
         return 0 if good else 1
@@ -1409,10 +1678,12 @@ def cmd_verify(args):
         say("  %-32s table exists only here" % ("%s.%s" % k))
     for k in res["only_peer"]:
         say("  %-32s table exists only on the peer" % ("%s.%s" % k))
+    for k, reasons in sorted(res["structure"].items()):
+        say("  %-32s %s" % ("%s.%s" % k, ", ".join(reasons)))
     for k, v in sorted(res["diff"].items()):
         for part_id, text in v[:args.limit]:
             say("  %-32s partition %s: %s" % ("%s.%s" % k, part_id, text))
-    say("DIFFERENT: %d of %d tables" % (len(res["only_here"]) + len(res["only_peer"]) + len(res["diff"]),
+    say("DIFFERENT: %d of %d tables" % (len(res["only_here"]) + len(res["only_peer"]) + len(res["structure"]) + len(res["diff"]),
                                          res["tables"] + len(res["only_here"]) + len(res["only_peer"])))
     return 1
 
@@ -1425,7 +1696,7 @@ def wait_writable(st, seconds):
 
     def writable():
         try:
-            if int(sql(st, "SELECT sum(is_readonly) FROM system.replicas", timeout=20)[0][0] or 0):
+            if not local_tables_ready(st):
                 return False
             sql(st, "INSERT INTO %s.canary (node, token) SETTINGS async_insert = 0, insert_keeper_max_retries = 0 "
                     "VALUES (%d, 'promote')" % (OWN_DB, st["node"]), timeout=30)
@@ -1598,7 +1869,7 @@ def cmd_promote(args):
     old_epoch = st["epoch"]
     st["role"], st["epoch"] = "lead", old_epoch + 1
     write_configs(st, keeper_alone=True)
-    start(keeper_cmd(st, recover=True), "Keeper in recovery mode")
+    launch_keeper(st, recover=True)
     if not wait_for(lambda: keeper_members(st) == {st["node"]: "participant"}, args.wait, 0.2):
         say("Keeper did not finish the recovery within %d s. Its data before the attempt is in %s." % (args.wait, backup))
         say("See `%s logs %s`. This node's state now says lead, epoch %d." % (st["runtime"], name, st["epoch"]))
@@ -1608,7 +1879,7 @@ def cmd_promote(args):
     # learner it will be after `rejoin`. Keeper adds it to the cluster when it first shows up.
     remove(st, name, 30)
     write_configs(st)
-    start(keeper_cmd(st), "the Keeper container")
+    launch_keeper(st)
     if not wait_for(lambda: keeper_serving(st), args.wait, 0.2):
         say("Keeper did not come back after the recovery; see `%s logs %s`" % (st["runtime"], name))
         return 1
@@ -2252,10 +2523,10 @@ def main():
         p.add_argument("--image", default=image)
         p.add_argument("--set-image", action="store_true", help="on a node that already has state: use --image from now on")
         p.add_argument("--network", action="append", help="container network for both containers, repeatable (default: NAME-net)")
-        p.add_argument("--publish", action="append", help="server port mapping, repeatable (default: 9000, 8123, 9009)")
+        p.add_argument("--publish", action="append", help="first setup only, repeat for each port (default: 9000, 8123, 9009 on 127.0.0.1)")
         p.add_argument("--keeper-port", type=int, default=9181, help="127.0.0.1 port for Keeper's four-letter commands (default 9181)")
-        p.add_argument("--raft-bind", default="", help="host address to publish the Raft port on; 'none' publishes nothing")
-        p.add_argument("--run-arg", action="append", help="extra runtime argument for both containers, repeatable")
+        p.add_argument("--raft-bind", help="first setup only. Raft bind address, default 127.0.0.1, or 'none'")
+        p.add_argument("--run-arg", action="append", help="resource or network option for both containers, repeatable. See docs/operations.md")
         p.add_argument("--server-run-arg", action="append", help="extra runtime argument for the server container")
         p.add_argument("--keeper-run-arg", action="append", help="extra runtime argument for the Keeper container")
         p.add_argument("--low-memory", action="store_true", help="turn off the background log tables and shrink caches")
@@ -2308,7 +2579,9 @@ def main():
 
     p = sub.add_parser("verify", help="compare the replicated tables of the two nodes")
     node(p)
-    p.add_argument("--database", action="append", help="only this database, repeatable")
+    p.add_argument("--database", action="append", help="compare this database (repeatable, each needs a replicated table)")
+    p.add_argument("--require-table", type=required_table, action="append", default=[],
+                   help="also require database.table in the selection, repeatable")
     p.add_argument("--wait", type=float, default=0, help="keep comparing for up to this many seconds")
     p.add_argument("--limit", type=int, default=10, help="partitions to print per table (default 10)")
     p.add_argument("--json", action="store_true")
@@ -2377,6 +2650,11 @@ def main():
     p.set_defaults(fn=cmd_secret)
 
     args = ap.parse_args()
+    if args.cmd == "verify":
+        if args.database and any(db not in args.database for db, _ in args.require_table):
+            ap.error("--require-table must be inside the selected --database list")
+        if args.limit < 0:
+            ap.error("--limit must be nonnegative")
     if args.cmd == "quadlet":
         for value in vars(args).values():
             for arg in value if isinstance(value, list) else (value,):
@@ -2384,6 +2662,8 @@ def main():
                     ap.error("Quadlet arguments must fit on a single line")
     if hasattr(args, "name") and not NAME_RE.fullmatch(args.name):
         ap.error("--name must be a container name")
+    if args.cmd == "verify" and not 0 <= args.wait < float("inf"):
+        ap.error("verify: --wait must be a finite nonnegative number of seconds")
     if args.cmd == "check" and not 1 <= args.timeout <= 999:
         ap.error("check: --timeout must be between 1 and 999 seconds")
     if not args.cmd:

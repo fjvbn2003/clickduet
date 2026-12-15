@@ -7,7 +7,42 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Added `make compare` to test two Keeper voters against one voter and
+  a learner. It checks the client response while B is stopped and reads
+  both copies after restarting B. [Results](test/results/verify-scope.md#keeper-votes).
+
+- Reject an unknown scenario before starting any containers. Count an
+  incomplete run or an empty scenario as a test failure. Require a
+  nonempty set of distinct receipts from every writer in s06. Reject
+  an unrelated client error or a failed readback in s17.
+
+### Port defaults
+
+- **Breaking**. New host port mappings default to loopback. Set `--publish` and `--raft-bind`
+  explicitly for a two-host deployment. Existing containers and units
+  keep their previous bindings. [Check your installation](docs/operations.md#port-settings).
+- Restrict extra runtime arguments, including saved options, to supported
+  network, identity, logging and resource controls.
+- Reject explicit port settings that differ from the saved configuration.
+
+### Verification
+
+- Reject empty inventories and require a match for each `--database`.
+  Repeat `--require-table database.table` to catch a required name missing
+  from both catalogs. A covered empty table is valid.
+- Recheck the selected metadata before reporting a match. Check
+  table keys, column definitions and Keeper membership before comparing
+  parts. Reject non-finite or negative retry intervals.
+
 ### Breaking changes
+
+- Require a temporary read-only bind mount for standalone voting and
+  recovery Keepers. [Recreate older containers](docs/operations.md#protect-a-stopped-voter)
+  under maintenance. Inspect the stopped store through a read-only helper
+  without reopening a startup path.
+- During join wait for the local canary and replicated tables to have
+  writable, unexpired sessions before reporting success. Recheck the
+  expected schema and data independently.
 
 - Require a five-minute, single-use `promote --plan` confirmation, a
   separate `--peer-fenced` record and explicit acceptance of possible

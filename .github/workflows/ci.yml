@@ -43,7 +43,7 @@ jobs:
   scenarios:
     name: scenarios (${{ matrix.runtime }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +71,8 @@ jobs:
         run: test/scenarios.sh
       - name: Keeper probes
         run: test/probes/keeper-learner.sh
+      - name: Compare Keeper voting configurations
+        run: make compare
       - name: Quadlet handoff and restart
         if: matrix.runtime == 'podman'
         run: |
