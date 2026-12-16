@@ -1,15 +1,36 @@
 # clickduet
 
-[![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
-
-[English](README.md) · [빠른 시작](#빠른-시작) · [모니터링과 복구](docs/operations.ko.md) · [통신 단절 실험](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md) · [두 VM 시험 결과](test/results/operations.md) · [주 VM 정지와 수동 복구 시험](test/results/manual-recovery.md#한국어)
-
-[데모 열기](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse&lang=ko) · [백업 복원 실험](https://fjvbn2003.github.io/duet-lab/recovery.html?engine=clickhouse&lang=ko) · [12개 도구 비교](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet&lang=ko) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어)
+[English](README.md) · [빠른 시작](#빠른-시작) · [모니터링과 복구](docs/operations.ko.md) · [Wiki](https://github.com/fjvbn2003/clickduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
 **다른 서버에 ClickHouse 테이블 복제본을 유지합니다.** 각 서버에
 ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 투표하고
 나머지 하나는 변경을 따라갑니다. 복제 파티션을 비교하고, 승격 시 유실 위험을
 점검하며, 복귀한 서버에만 남은 삽입 데이터를 따로 살펴볼 수 있습니다.
+
+[오류 319 직후 A에서 ID 두 개, B에서 한 개를 읽은 기록](https://fjvbn2003.github.io/duet-lab/cases/ko/clickduet.html). 재시도 없이도 빠졌던 행이 B에 도착했습니다. 다시 보내기 전에 원래 요청 ID로 양쪽의 행과 내용을 대조하세요. [설치 없이 재생](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse&lang=ko).
+
+## B는 언제 A보다 뒤처졌나요?
+
+`main`에서 **Code → Download ZIP**을 선택하고 압축을 푼 `clickduet-main` 폴더에서 실행하세요. Git으로 받았다면 저장소 최상위 폴더를 사용하세요.
+
+[별도 시험](test/results/two-guest.json)에서 두 VM 사이의 연결을 끊고 A에 `v2`를 썼습니다. Python 3.9 이상으로 양쪽에서 ReplicatedMergeTree 행 하나를 읽은 기록을 재생합니다. 서버 접속이나 설정 변경은 없습니다.
+
+```sh
+python3 -I -B test/replay.py --lang ko
+```
+
+예상 출력
+
+```text
+clickduet  기록 재생
+연결  A=v1  B=v1  검사 통과
+단절  A=v2  B=v1  peer_unavailable
+재연결  A=v2  B=v2  검사 통과
+```
+
+B에는 최신 값이 없었습니다. 같은 행을 두 번 넣지 않도록 삽입을 재시도하기 전에 양쪽에서 해당 ID를 조회하세요. 마지막 줄에서 일치를 확인한 범위는 표본 한 건입니다.
+
+## 배포 전 확인 사항
 
 > **먼저 읽어 주십시오.**
 >
@@ -84,6 +105,11 @@ A는 두 구성에서 모두 `imok`로 답했습니다. 새 클라이언트가 K
   되돌리다가 종료하는 것을 실측했습니다.
 
 ## 빠른 시작
+
+처음에는 실제 계정과 데이터가 없는 시험용 노드 두 대를 사용하세요. [설치와 롤백](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.ko.md)에서 검증한 클라이언트를 준비하는 방법을 확인하세요. 도구를 이전 버전으로 돌려도 엔진 데이터는 복원되지 않습니다.
+
+Podman을 쓰면 `up` 전에 [두 호스트의 컨테이너 DNS](docs/operations.ko.md#podman-네트워크-점검)를
+각각 확인하세요. 서버가 같은 호스트의 Keeper를 컨테이너 이름으로 찾습니다.
 
 포트는 기본적으로 `127.0.0.1`에만 게시됩니다. 두 서버를 연결할 때는 아래 예시 주소를
 서로 통신할 수 있는 각 서버의 사설망 주소로 바꾸세요. [포트와 업그레이드](docs/operations.ko.md#포트-설정)
@@ -171,12 +197,25 @@ bin/clickduet promote --plan
 ```
 
 같은 호스트와 사용자, 같은 옵션으로 5분 안에 한 번만 확인할 수 있습니다.
-실제 확인 코드와 공개해도 되는 작업 기록 번호를 입력하세요.
+격리 증거와 승인한 요청을 확인하고 손실 위험을 수용할 때만 다음 블록을 실행하세요.
+대화형 터미널에서 안내에 따라 코드를 입력한 뒤 공개해도 되는 기록 번호를 입력합니다.
+확신할 수 없다면 Ctrl+C로 입력을 취소하고 쓰기를 중단한 상태로 유지하세요.
 
 ```sh
-read -r CODE
-read -r RECORD
-bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+(
+  if ! test -t 0
+  then
+    printf '%s\n' '대화형 터미널에서 실행하세요.' >&2
+    exit 1
+  fi
+  printf '%s\n' '방금 검토한 계획의 일회용 코드를 입력하세요' >&2
+  IFS= read -r CODE || exit 1
+  test -n "$CODE" || exit 1
+  printf '%s\n' '격리를 확인한 작업 기록 번호를 입력하세요' >&2
+  IFS= read -r RECORD || exit 1
+  test -n "$RECORD" || exit 1
+  bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+)
 ```
 
 [복구 절차 및 업그레이드 주의 사항](docs/recovery.ko.md)을 읽고 기존 노드를
@@ -282,3 +321,13 @@ SELinux 강제 모드와 루트리스 Podman 5.8.2를 사용했습니다. 호스
 ## 라이선스
 
 MIT No Attribution. [LICENSE](LICENSE) 를 보십시오.
+
+## 관련 프로젝트
+
+서비스 노드는 두 대입니다. 자동 승격은 없습니다. 쓰기 역할을 바꿀 때는 기존 쓰기 경로가 차단됐는지 먼저 확인하세요.
+
+[두 VM 시험 결과](test/results/operations.md) · [주 VM 정지와 수동 복구 시험](test/results/manual-recovery.md#한국어) · [만료된 승인 거부와 재합류 시험](test/results/approval-expiry.md#한국어)
+
+[백업 복원 실험](https://fjvbn2003.github.io/duet-lab/recovery.html?engine=clickhouse&lang=ko) · [기존 방식과 비교](https://fjvbn2003.github.io/duet-lab/compare.html?tool=clickduet&lang=ko) · [도구 안내](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet&lang=ko) · [복구 사례 12개](https://fjvbn2003.github.io/duet-lab/cases/ko/)
+
+[문제 제보와 시험 결과 공유](https://github.com/fjvbn2003/clickduet/issues/new/choose) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 보안 제보](SECURITY.md)

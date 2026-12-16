@@ -6,6 +6,34 @@
 
 [English](operations.md) · [빠른 시작](../README.ko.md#빠른-시작) · [보안](../SECURITY.md)
 
+## Podman 네트워크 점검
+
+**두 호스트에서 각각** 컨테이너를 구동할 계정으로 실행하세요. 기본 이름으로
+새 시험 환경을 만든다면 먼저 `podman --remote=false network create clickduet-net`으로
+전용 네트워크를 한 번 만듭니다. 이미 있다면 소유 관계를 먼저 확인하세요.
+문제 해결을 위해 사용 중인 네트워크를 삭제하지 마세요. `--name NAME`에 대한
+기본값은 `NAME-net`입니다. `--network`를 지정했다면 로컬 서버와 Keeper가
+함께 쓰는 네트워크 이름으로 바꾸세요.
+
+```sh
+podman --remote=false info --format '{{.Host.NetworkBackend}}'
+podman --remote=false network inspect --format '{{.DNSEnabled}}' clickduet-net
+```
+
+첫 줄은 백엔드 이름입니다. 두 번째 [조회](https://docs.podman.io/en/v4.9.3/markdown/podman-network-inspect.1.html)가
+`true`인지 확인하세요. `false`나 오류가 나오면 시작을 보류합니다. Ubuntu 24.04
+최소 설치에서 Podman 4.9와 CNI를 쓸 때 `golang-github-containernetworking-plugin-dnsname`을
+설치하고 새 네트워크에서 시험했습니다. Netavark는 `aardvark-dns`를 확인하세요.
+플러그인을 설치해도 기존 네트워크의 설정은 그대로일 수 있습니다.
+
+서버는 호스트 간 연결이 끊겨도 로컬 `NAME-keeper`를 찾을 수 있어야 합니다.
+`true`만으로 실제 이름 조회까지 보장할 수 없습니다. 로그에
+`Cannot resolve any of provided ZooKeeper hosts`가 보이면 다시 시작하기 전에
+컨테이너의 이름 해석 설정과 로컬 네트워크, Keeper를 확인하세요. 기존 데이터와
+설정은 보존하세요. DNS 장애는 승격 근거가 될 수 없습니다. 시험 스크립트는
+노드 시작 전에 양쪽 네트워크를 확인합니다. 직접 `up`을 실행할 때는 위 절차로
+먼저 확인하세요.
+
 ## 복제가 정상인지 확인하기
 
 노드를 시작한 계정으로 실행합니다. 예시는 기본 컨테이너와 설정을 사용합니다. 설치할 때 변경했다면 `--name`과 `--conf` 옵션을 동일하게 지정합니다.
@@ -164,6 +192,66 @@ Podman에서 `up`으로 설치한 노드에 `quadlet`으로 유닛을 쓰면 상
 systemd로 관리하는 서비스는 `systemctl --user`로 제어합니다.
 직접 실행하는 CLI와 자동 재시작 정책이 동시에 컨테이너를 관리하지 않도록 하십시오.
 유닛 파일을 갱신한 뒤에는 `systemctl --user daemon-reload`를 실행합니다.
+
+### Quadlet 계획 정지
+
+**서버를 먼저 멈추고 종료를 확인한 뒤 Keeper를 멈춥니다.** 기동 시에는
+Keeper가 상대를 조회할 수 있도록 서버가 먼저 켜집니다. systemd에 두 유닛의
+정지를 한 번에 요청하면 Keeper가 먼저 멈출 수 있습니다. [두 VM 시험](../test/results/operations.md#stopping-the-server-first)에서는
+이후 서버의 종료 시간이 초과됐습니다. 한 명령에서 이름만 바꿔 적어도
+필요한 순서를 보장할 수 없습니다.
+[Ubuntu 24.04에서 함께 재시작한 시험](../test/results/operations.md#ubuntu-2404)에서는
+두 서버가 각각 60초 뒤 상태 137로 종료된 뒤 다시 실행됐습니다. 두 VM에서
+순서대로 정지했을 때는 모두 정상 종료됐습니다. 재부팅 후에는 SSH로 접속이
+되더라도 노드 간 통신과 양쪽 데이터 검사를 통과하기 전까지 다음 작업을 보류하세요.
+
+생성된 두 rootless 유닛이 모두 실행 중인 호스트 한 대에서 사용합니다.
+작업자를 한 명으로 정하고 애플리케이션 접속과 외부 자동 재기동을 차단합니다.
+복원 가능한 백업을 보존하세요. 정기 점검이라면 복제 완료를 기다리고 두
+사본을 비교합니다. [수동 복구](recovery.ko.md#quadlet에서-수동-복구로-전환)
+중이라면 이전 주 노드를 계속 격리하고 복구 점검표를 따르세요.
+
+유닛 소유 계정으로 저장소 최상위에서 실행합니다. `NAME`을 원래의
+`--name` 값으로 바꿉니다. 기본값은 `clickduet`입니다. 먼저 계획을 봅니다.
+
+```sh
+python3 -B examples/stop-quadlet.py --name NAME
+```
+
+노드 번호와 서버, Keeper 순서가 표시되고 `Preview only. No service was stopped.`가
+나옵니다. 호스트와 두 유닛이 작업 기록과 일치할 때만 다음 명령을 실행합니다.
+
+```sh
+python3 -B examples/stop-quadlet.py --name NAME --apply
+```
+
+성공하면 종료 코드는 0이고 계획에 이어 다음 두 줄이 표시됩니다.
+
+```text
+Stopped and checked NAME.service
+Stopped and checked NAME-keeper.service
+```
+
+[예제](../examples/stop-quadlet.py)는 로컬 유닛과 Podman 라벨, 컨테이너 ID를
+확인합니다. 두 유닛이 비활성이고 `Result=success`와 `ExecMainStatus=0`이며
+이름과 ID 양쪽으로 컨테이너가 사라져야 합니다. 호스트 격리와 동시 기동
+차단은 운영자가 담당합니다. 원래 볼륨이 남아 있는지 확인하고 로그를 봅니다.
+
+```sh
+journalctl --user -b -u NAME.service -u NAME-keeper.service --no-pager
+```
+
+**시간 초과, 유닛 실패, 상태 125·137, 서비스 누락 등 하나라도 예상과 다르면
+중단하세요.** 한 유닛만 정지했을 수 있습니다. 확인 없이 재시도하거나, 정지를
+위해 서비스를 다시 켜거나, 상대를 승격하지 마세요. 트래픽 차단을 유지하고
+Podman과 두 유닛의 로그를 조사합니다. 정지한 유닛에 대한 재실행은 거부됩니다.
+
+정기 점검일 때만 한 대씩 재부팅합니다. `-b -1`로 이전 부팅의 로그를 보고
+상대의 부팅 ID가 그대로인지 확인합니다. 터널과 아래 SQL 경로, `check`,
+`verify`, 양쪽의 애플리케이션 기준값을 확인한 뒤 다음 장비로 넘어갑니다.
+시험에서는 B 재부팅 직후 첫 터널 확인이 실패해 멈춘 뒤 조회만 다시 했습니다.
+수동 복구 중이면 재부팅 없이 [복구 절차](recovery.ko.md#quadlet에서-수동-복구로-전환)로
+돌아갑니다.
 
 ## 연결 복구 직후의 점검
 

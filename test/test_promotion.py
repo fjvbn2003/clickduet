@@ -59,6 +59,23 @@ class PromotionConfirmation(unittest.TestCase):
         for flag in ("--plan", "--confirm", "--peer-fenced", "--accept-data-loss"):
             self.assertIn(flag, result.stdout)
 
+    def test_manual_examples_keep_planning_and_confirmation_separate(self):
+        # Inspect examples as text. Never run contributor-supplied commands.
+        root = CLI.parents[1]
+        for path in ("README.md", "README.ko.md", "docs/recovery.md",
+                     "docs/recovery.ko.md", "examples/README.md"):
+            with self.subTest(path=path):
+                text = (root / path).read_text(encoding="utf-8")
+                blocks = re.findall(r"^```sh\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+                approvals = [b for b in blocks if ' --confirm "$CODE"' in b]
+                self.assertTrue(approvals)
+                for block in approvals:
+                    self.assertNotIn("--plan", block)
+                    self.assertIn("test -t 0", block)
+                    self.assertIn("IFS= read -r CODE || exit 1", block)
+                    self.assertIn("IFS= read -r RECORD || exit 1", block)
+                    self.assertIn('--peer-fenced "$RECORD" --accept-data-loss', block)
+
     def test_no_plan_is_never_confirmation(self):
         self.refuse(dict(self.request, plan=False, accept_data_loss=True))
         self.refuse(
@@ -103,9 +120,49 @@ class PromotionConfirmation(unittest.TestCase):
         clock = tool["promotion_time"].__globals__["time"]
         # Older Python on macOS counts monotonic() from process start.
         with mock.patch.object(clock, "monotonic", return_value=0.1):
-            with mock.patch.object(clock, "clock_gettime_ns", return_value=9_123_999_000_000) as read:
+            with mock.patch.object(clock, "clock_gettime_ns", return_value=9_123_999_000_000, create=True) as read:
                 self.assertEqual(tool["promotion_time"]()[1], 9123)
                 read.assert_called_once_with(clock.CLOCK_MONOTONIC)
+
+    def test_legacy_clock_still_reads_absolute_monotonic_seconds(self):
+        sample = tool["promotion_time"]
+        old = argparse.Namespace(
+            CLOCK_MONOTONIC=7,
+            time=lambda: 42.6,
+            clock_gettime=mock.Mock(return_value=9_123.75),
+            monotonic=mock.Mock(side_effect=AssertionError("process-relative clock")),
+        )
+        with mock.patch.dict(sample.__globals__, time=old):
+            self.assertEqual(sample(), (42, 9123))
+        old.clock_gettime.assert_called_once_with(7)
+        old.monotonic.assert_not_called()
+
+    def test_clock_failure_refuses_before_publishing_or_consuming_a_confirmation(self):
+        gate = tool["promotion_gate"]
+        broken = [
+            argparse.Namespace(time=lambda: 42),
+            argparse.Namespace(CLOCK_MONOTONIC=1, time=lambda: 0, clock_gettime_ns=lambda c: 9),
+            argparse.Namespace(CLOCK_MONOTONIC=1, time=lambda: 42, clock_gettime_ns=lambda c: -1),
+            argparse.Namespace(CLOCK_MONOTONIC=1, time=lambda: 42),
+            argparse.Namespace(CLOCK_MONOTONIC=1, time=lambda: 42,
+                               clock_gettime=mock.Mock(return_value=float("inf"))),
+            argparse.Namespace(CLOCK_MONOTONIC=1, time=lambda: 42,
+                               clock_gettime_ns=mock.Mock(side_effect=OSError("clock failed")),
+                               clock_gettime=mock.Mock(side_effect=AssertionError("unexpected fallback"))),
+        ]
+        apply = self.plan()
+        (path,) = self.root.rglob("*.json")
+        original = path.read_bytes()
+        for clock in broken:
+            for request in (self.request, apply):
+                with self.subTest(clock=clock, preview=request["plan"]):
+                    err = io.StringIO()
+                    with mock.patch.dict(gate.__globals__, time=clock), contextlib.redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as exc:
+                            gate(argparse.Namespace(**request), self.view)
+                    self.assertEqual(exc.exception.code, 1)
+                    self.assertIn("clock", err.getvalue().lower())
+                    self.assertEqual(path.read_bytes(), original)
 
     def test_either_clock_can_expire_a_plan(self):
         gate = tool["promotion_gate"]

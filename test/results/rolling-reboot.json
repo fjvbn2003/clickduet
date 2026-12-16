@@ -1,7 +1,7 @@
 {
   "engine": "clickhouse",
   "tool": "clickduet",
-  "started": "2026-12-15T03:21:17+00:00",
+  "started": "2026-12-15T21:29:42+00:00",
   "guests": 2,
   "os": "Rocky Linux 9.8",
   "runtime": "rootless Podman 5.8.2",
@@ -92,7 +92,8 @@
       "boot_id_changed": true
     }
   ],
-  "source_sha256": "19e4e7abfec32d397114d333377d9296607ee05d80f1efbd3a4d8682576e11ec",
+  "source_sha256": "988a250f2c3ee6fe7865593a8521fecba08b6b50bd9c9fb7a46be74277fc9ef0",
   "strict_boot": true,
-  "finished": "2026-12-15T03:29:41+00:00"
+  "finished": "2026-12-15T21:33:59+00:00",
+  "network": "WireGuard"
 }

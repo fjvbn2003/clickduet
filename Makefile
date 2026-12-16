@@ -15,7 +15,7 @@ SCRIPTS := $(wildcard test/*.sh) $(wildcard test/probes/*.sh)
 .PHONY: lint unit test probes clean compare
 
 lint:
-	python3 -m py_compile bin/clickduet
+	python3 -m py_compile bin/clickduet examples/stop-quadlet.py test/test_quadlet_stop.py
 	@for f in $(SCRIPTS); do echo "bash -n $$f"; bash -n "$$f" || exit 1; done
 	@if command -v shellcheck >/dev/null 2>&1; then \
 	  echo "shellcheck -S warning $(SCRIPTS)"; shellcheck -S warning $(SCRIPTS); \
@@ -26,10 +26,13 @@ lint:
 	fi
 
 unit:
+	python3 -B test/test_replay.py
 	python3 test/test_launch.py
 	python3 test/test_verify.py
 	python3 test/test_operations.py
 	python3 test/test_promotion.py
+	python3 -B test/test_network.py
+	python3 test/test_quadlet_stop.py
 	python3 test/test_rejoin.py
 	python3 test/test_sandbox.py
 	python3 test/test_votes.py

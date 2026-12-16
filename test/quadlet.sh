@@ -56,6 +56,7 @@ move_node() {
   wait_healthy
 }
 move_node Mb ${RIG}-b && move_node Ma ${RIG}-a || fail "move to Quadlet"
+# Exercise a grouped restart as a separate fault before creating a user table.
 for node in ${RIG}-b ${RIG}-a; do
   systemctl --user restart "$node.service" "$node-keeper.service" && wait_healthy || fail "restart $node"
 done
@@ -91,4 +92,24 @@ q a -q "CREATE TABLE quadlet_test.events ON CLUSTER duet (id UInt64) ENGINE = Re
 q a -q "INSERT INTO quadlet_test.events VALUES (42)" || fail "insert"
 Ma check --json && Ma verify --wait 60 || fail "verification"
 [ "$(q b -q 'SELECT id FROM quadlet_test.events')" = 42 ] || fail "missing replicated row"
+# Planned maintenance uses two stop requests. Check both copies before moving on.
+for node in ${RIG}-b ${RIG}-a; do
+  python3 -B examples/stop-quadlet.py --name "$node" || fail "preview $node"
+  systemctl --user is-active --quiet "$node.service" || fail "preview stopped the server"
+  systemctl --user is-active --quiet "$node-keeper.service" || fail "preview stopped Keeper"
+  python3 -B examples/stop-quadlet.py --name "$node" --apply || fail "ordered stop of $node"
+  for volume in "$node-data" "$node-keeper-data"; do
+    podman volume exists "$volume" || fail "missing volume $volume"
+  done
+  systemctl --user start "$node.service" "$node-keeper.service" || fail "start $node"
+  wait_healthy && Ma verify --wait 60 || fail "post-maintenance verification for $node"
+  for site in a b; do
+    [ "$(q "$site" -q 'SELECT id FROM quadlet_test.events')" = 42 ] || fail "missing row on $site"
+  done
+done
+# Finish a healthy trial in the same order. The exit trap also handles
+# interrupted setups where the services cannot both be identified.
+for node in ${RIG}-b ${RIG}-a; do
+  python3 -B examples/stop-quadlet.py --name "$node" --apply || fail "final ordered stop of $node"
+done
 echo "Quadlet integration passed"

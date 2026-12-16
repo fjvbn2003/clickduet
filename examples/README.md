@@ -164,13 +164,26 @@ clickduet promote --plan
 ```
 
 Confirm once within five minutes on the same host, as the same user and
-with the same options. Enter the displayed code and a non-secret incident
-or change reference on separate lines.
+with the same options. Run this block in an interactive terminal only after
+verifying isolation, reconciling accepted requests and accepting the risk of
+loss. Enter the code and a non-secret incident ID when prompted. If unsure,
+cancel input with Ctrl+C and keep writes paused.
 
 ```sh
-read -r CODE
-read -r RECORD
-clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+(
+  if ! test -t 0
+  then
+    printf '%s\n' 'Use an interactive terminal.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Enter the one-time plan code' >&2
+  IFS= read -r CODE || exit 1
+  test -n "$CODE" || exit 1
+  printf '%s\n' 'Enter the incident ID for the verified isolation' >&2
+  IFS= read -r RECORD || exit 1
+  test -n "$RECORD" || exit 1
+  clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+)
 ```
 
 Follow the [recovery and upgrade procedure](../docs/recovery.md) to rejoin
@@ -204,8 +217,10 @@ roles before allowing writes. Regenerate both Quadlets after role changes.
 ## 9. Changing roles on purpose
 
 1. Pause application writes. Compare tables and verify empty queues.
-2. On the lead stop both services and prevent automatic restarts. For a
-   standalone setup use `clickduet down`.
+2. Prevent automatic restarts on the lead. For rootless Quadlets,
+   [stop the server first and then Keeper](../docs/operations.md#planned-quadlet-stop).
+   For a standalone setup use `clickduet down`. Confirm isolation and
+   preserve both volumes before continuing.
 3. Complete the two separate approval steps in section 7 on the follow.
 4. Follow section 8 on the old lead before routing traffic.
 

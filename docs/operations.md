@@ -6,6 +6,37 @@
 
 [한국어](operations.ko.md) · [Quick start](../README.md#quick-start) · [Security](../SECURITY.md)
 
+## Podman network check
+
+Use the account that runs the containers on **each host**. For a new,
+disposable pair using the default name, first create the dedicated
+network once with `podman --remote=false network create clickduet-net`.
+If the network exists, check ownership before using it. Never remove a
+live network as a troubleshooting step. For `--name NAME` the default
+network is `NAME-net`. Substitute the shared local network if you set
+`--network`.
+
+```sh
+podman --remote=false info --format '{{.Host.NetworkBackend}}'
+podman --remote=false network inspect --format '{{.DNSEnabled}}' clickduet-net
+```
+
+The first line identifies the backend. Expect `true` from
+[network inspect](https://docs.podman.io/en/v4.9.3/markdown/podman-network-inspect.1.html).
+If you get `false` or an error, stop here. On minimal Ubuntu 24.04 with
+Podman 4.9 and CNI, we installed
+`golang-github-containernetworking-plugin-dnsname` and tested a new
+network. For Netavark, check `aardvark-dns`. Installing a plugin may
+leave existing networks unchanged.
+
+A server must resolve `NAME-keeper` on its own host even during a
+partition. The flag alone cannot prove that lookup works. If you see
+`Cannot resolve any of provided ZooKeeper hosts`, check the container's
+resolver, its local network and Keeper before retrying. Keep any
+existing data and configuration. A DNS failure never authorizes a
+promotion. The test harness checks both local networks before starting
+either node. Run the check yourself before a manual `up`.
+
 ## Is replication healthy?
 
 Run as the account that started the node. Examples use the default container and configuration. If customized, pass the same `--name` and `--conf` options as at setup.
@@ -173,6 +204,71 @@ manager before continuing.
 Use `systemctl --user` for systemd-managed services. Coordinate restarts
 with the service manager so it cannot recreate a container while the CLI is
 working on it. Run `systemctl --user daemon-reload` after replacing a unit.
+
+### Planned Quadlet stop
+
+**Stop the server first. Check it before stopping Keeper.** Keeper
+starts after the server so its boot guard can query the peer. When
+systemd stops both in one job, Keeper can stop first. In our [two-host
+trial](../test/results/operations.md#stopping-the-server-first) a server
+then hit its stop timeout. Reversing the names in one command cannot
+enforce the required order.
+[On Ubuntu 24.04](../test/results/operations.md#ubuntu-2404), grouped restarts
+left both servers running after forced exits. Ordered stops on two VMs
+completed cleanly. After reboot, wait for the peer link and both data
+checks even if SSH already works.
+
+Use this example for one host with both generated rootless units running.
+Arrange exclusive access, block application traffic, pause external
+restarts and preserve a restorable backup. For planned maintenance wait
+for replication and compare both copies. During [manual recovery](recovery.md#moving-from-quadlet-to-manual-recovery)
+keep the former lead isolated and follow the recovery checklist.
+
+From the repository root, as the account that owns the units, replace
+`NAME` with the original `--name` (default `clickduet`). Preview first.
+
+```sh
+python3 -B examples/stop-quadlet.py --name NAME
+```
+
+Expect the local node number, server then Keeper, and `Preview only.
+No service was stopped.` Match the host and both units to your records.
+Only then request the stop.
+
+```sh
+python3 -B examples/stop-quadlet.py --name NAME --apply
+```
+
+Expect exit 0 and two lines like these after the plan.
+
+```text
+Stopped and checked NAME.service
+Stopped and checked NAME-keeper.service
+```
+
+The [example](../examples/stop-quadlet.py) checks the local units, Podman
+labels and container IDs. It requires inactive services with
+`Result=success`, `ExecMainStatus=0` and absent containers by name and ID.
+It cannot fence a host or prevent a concurrent start. Confirm the
+original volumes remain and inspect the journal.
+
+```sh
+journalctl --user -b -u NAME.service -u NAME-keeper.service --no-pager
+```
+
+**Stop on any discrepancy.** A timeout, a failed unit, status 125 or
+137, or a missing service requires review. One unit may already be
+stopped. Do not retry blindly, start a service just to stop it or
+promote the peer. Keep traffic blocked and check Podman and both journals.
+A second apply against stopped units is refused.
+
+For planned maintenance only, reboot one host at a time. Inspect the
+previous journal with `-b -1` and confirm the peer's boot ID is unchanged.
+Recheck the tunnel, the SQL path below, `check`, `verify` and a known
+application value on both hosts before touching the next host. Our
+first tunnel check after B restarted failed. We paused and repeated
+only the read checks. If this is a recovery handoff, return to the
+[recovery steps](recovery.md#moving-from-quadlet-to-manual-recovery) without rebooting.
 
 ## Checking a recovered link
 

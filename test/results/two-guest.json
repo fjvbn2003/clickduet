@@ -1,9 +1,9 @@
 {
-  "observed_at": "2026-12-15T03:31:43+00:00",
+  "observed_at": "2026-12-15T21:28:52+00:00",
   "steps": [
     {
       "phase": "connected",
-      "elapsed_ms": 2126,
+      "elapsed_ms": 1903,
       "a": "v1",
       "b": "v1",
       "check": {
@@ -24,7 +24,7 @@
     },
     {
       "phase": "partitioned",
-      "elapsed_ms": 6306,
+      "elapsed_ms": 6204,
       "a": "v2",
       "b": "v1",
       "check": {
@@ -45,7 +45,7 @@
     },
     {
       "phase": "reconnected",
-      "elapsed_ms": 10828,
+      "elapsed_ms": 9759,
       "a": "v2",
       "b": "v2",
       "check": {
@@ -66,18 +66,22 @@
     }
   ],
   "verified": true,
-  "duration_ms": 17288,
+  "duration_ms": 15329,
   "engine": "clickhouse",
   "tool": "clickduet",
   "source_sha256": {
-    "bin/clickduet": "19e4e7abfec32d397114d333377d9296607ee05d80f1efbd3a4d8682576e11ec"
+    "bin/clickduet": "988a250f2c3ee6fe7865593a8521fecba08b6b50bd9c9fb7a46be74277fc9ef0"
   },
   "image_tag": "docker.io/clickhouse/clickhouse-server:26.8",
-  "image_id": "sha256:84ef22ec30b910f04fa91261dd79bebdd803333d2685335b417c4b165e8f350a",
+  "image_id": "sha256:0578928408064fe507cbfce5c32271b9149e254fe2be5e051413b574ad7200f5",
   "observers": "site A",
   "promtool": {
     "version": "3.5.0",
     "direct": "pass",
-    "collector": "pass"
-  }
+    "collector": "pass",
+    "image": "docker.io/prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996"
+  },
+  "network": "WireGuard",
+  "collector_commit": "d96ef2792931431cdd74cd6666a6f7a730ea9f40",
+  "image_digest": "clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6"
 }

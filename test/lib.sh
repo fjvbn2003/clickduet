@@ -159,6 +159,17 @@ rig_up() {
   fi
   net_create ${RIG}-lan-a || return 1
   net_create ${RIG}-lan-b || return 1
+  # A shared link has static peer addresses. Each server also needs its own
+  # Keeper by container name, even after the link is cut.
+  if [ "$CT" = podman ]; then
+    local lan enabled
+    for lan in "$RIG-lan-a" "$RIG-lan-b"; do
+      if ! enabled=$("$CT" network inspect --format '{{.DNSEnabled}}' "$lan") || [ "$enabled" != true ]; then
+        echo "Cannot confirm container DNS on $lan. Check podman info and the local DNS plugin before retrying." >&2
+        return 1
+      fi
+    done
+  fi
   [ -s "$WORK/secret" ] || (umask 077; $M secret > "$WORK/secret")
   node_up a --role lead >/dev/null || return 1
   node_up b --role follow >/dev/null || return 1

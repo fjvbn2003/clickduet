@@ -1,0 +1,365 @@
+{
+  "os": "Ubuntu 24.04.5 LTS",
+  "architecture": "x86_64",
+  "runtime": "rootless Podman 4.9.3",
+  "image_digest": "clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6",
+  "image_id": "sha256:0578928408064fe507cbfce5c32271b9149e254fe2be5e051413b574ad7200f5",
+  "network_backend": "cni",
+  "systemd": 255,
+  "time_zone": "UTC",
+  "version": "26.8.61.11",
+  "ubuntu_image_sha256": "8b30889c4dd7210ebb9a875fb57ea0a678064afcbeea2c73fc921352dacf8757",
+  "dns_preflight": {
+    "pair_start_stubbed": true,
+    "backend": "cni",
+    "plugin": "dnsname",
+    "checks": {
+      "a": {
+        "before_plugin": {
+          "exit": 1,
+          "seconds_including_ssh": 0.8
+        },
+        "new_network_after_plugin": {
+          "exit": 0,
+          "seconds_including_ssh": 0.91
+        }
+      },
+      "b": {
+        "before_plugin": {
+          "exit": 1,
+          "seconds_including_ssh": 1.1
+        },
+        "new_network_after_plugin": {
+          "exit": 0,
+          "seconds_including_ssh": 0.9
+        }
+      }
+    }
+  },
+  "local_nodes": {
+    "earlier_trial": {
+      "test_script_sha256": "18a97b6e0ff64df62a146913b6895ccbf87977c6176eeb7a7582c90ffb036af3",
+      "cleanup_server_exits": [
+        137,
+        137
+      ],
+      "observed": [
+        {
+          "node": "b",
+          "grouped_restart": {
+            "server_stopping": "2026-12-15T23:35:15Z",
+            "keeper_stopping": "2026-12-15T23:35:15Z",
+            "stop_timeout": "2026-12-15T23:36:15Z",
+            "server_exit_utc": "2026-12-15T23:36:16Z",
+            "exit": 137,
+            "server_started": "2026-12-15T23:36:16Z"
+          },
+          "ordered_stop": {
+            "server_stopping": "2026-12-15T23:40:08Z",
+            "server_stopped": "2026-12-15T23:40:32Z",
+            "keeper_stopping": "2026-12-15T23:40:32Z",
+            "keeper_stopped": "2026-12-15T23:40:33Z",
+            "exit_codes": [
+              0,
+              0
+            ],
+            "both_reads": [
+              42,
+              42
+            ]
+          }
+        },
+        {
+          "node": "a",
+          "grouped_restart": {
+            "server_stopping": "2026-12-15T23:36:27Z",
+            "keeper_stopping": "2026-12-15T23:36:27Z",
+            "stop_timeout": "2026-12-15T23:37:27Z",
+            "server_exit_utc": "2026-12-15T23:37:27Z",
+            "exit": 137,
+            "server_started": "2026-12-15T23:37:28Z"
+          },
+          "ordered_stop": {
+            "server_stopping": "2026-12-15T23:41:33Z",
+            "server_stopped": "2026-12-15T23:41:58Z",
+            "keeper_stopping": "2026-12-15T23:41:58Z",
+            "keeper_stopped": "2026-12-15T23:41:59Z",
+            "exit_codes": [
+              0,
+              0
+            ],
+            "both_reads": [
+              42,
+              42
+            ]
+          }
+        }
+      ]
+    },
+    "revised_trial": {
+      "scope": "Two logical nodes on one Ubuntu VM",
+      "sha256": {
+        "test/quadlet.sh": "f05ce8f2f5e3cdcd4d021af7688314e4de603a1fb909e70211854c8971a49dbd",
+        "test/lib.sh": "2c93519f43bb7e1fd3a0bc183cede991cf8752251e170459f15f05b10c2ea797",
+        "test/sandbox.py": "a92359110d95f1a12983d46842ba4d3f97602a853cce9f597b75680c94a06c54",
+        "bin/clickduet": "988a250f2c3ee6fe7865593a8521fecba08b6b50bd9c9fb7a46be74277fc9ef0",
+        "examples/stop-quadlet.py": "5a4e82cf14abdb6bb60dee16aacc9da8d4601a9d1a3c52a9eb0c96bfba982a4d"
+      },
+      "earlier_cleanup_forced_exits": 2,
+      "deliberate_maintenance_faults_before_data": {
+        "isolated_voter_start_refused": true,
+        "server_exit_137_count": 3,
+        "events": [
+          {
+            "node": "b",
+            "action": "grouped restart",
+            "stopping": "2026-12-15T23:49:42Z",
+            "server_exited": "2026-12-15T23:50:42Z",
+            "exit_code": 137
+          },
+          {
+            "node": "a",
+            "action": "grouped restart",
+            "stopping": "2026-12-15T23:50:54Z",
+            "server_exited": "2026-12-15T23:51:54Z",
+            "exit_code": 137
+          },
+          {
+            "node": "b",
+            "action": "loss of peer for isolated voter test",
+            "stopping": "2026-12-15T23:52:42Z",
+            "server_exited": "2026-12-15T23:53:42Z",
+            "exit_code": 137
+          }
+        ]
+      },
+      "planned_after_table_creation": {
+        "sequence": [
+          "b",
+          "a"
+        ],
+        "stops_utc": [
+          {
+            "server_stopping": "2026-12-15T23:54:28Z",
+            "server_stopped": "2026-12-15T23:54:55Z",
+            "keeper_stopping": "2026-12-15T23:54:55Z",
+            "keeper_stopped": "2026-12-15T23:54:55Z"
+          },
+          {
+            "server_stopping": "2026-12-15T23:55:50Z",
+            "server_stopped": "2026-12-15T23:56:17Z",
+            "keeper_stopping": "2026-12-15T23:56:17Z",
+            "keeper_stopped": "2026-12-15T23:56:18Z"
+          }
+        ],
+        "server_and_keeper_exit_codes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "post_restart_copies_per_step": [
+          [
+            42,
+            42
+          ],
+          [
+            42,
+            42
+          ]
+        ]
+      },
+      "final_teardown": {
+        "sequence": [
+          "b",
+          "a"
+        ],
+        "stops_utc": [
+          {
+            "server_stopping": "2026-12-15T23:57:07Z",
+            "server_stopped": "2026-12-15T23:57:35Z",
+            "keeper_stopping": "2026-12-15T23:57:35Z",
+            "keeper_stopped": "2026-12-15T23:57:36Z"
+          },
+          {
+            "server_stopping": "2026-12-15T23:57:36Z",
+            "server_stopped": "2026-12-15T23:57:38Z",
+            "keeper_stopping": "2026-12-15T23:57:38Z",
+            "keeper_stopped": "2026-12-15T23:57:38Z"
+          }
+        ],
+        "server_and_keeper_exit_codes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "all_units_and_trial_resources_removed": true
+      }
+    }
+  },
+  "two_vms": {
+    "engine": "clickhouse",
+    "tool": "clickduet",
+    "guests": 2,
+    "strict_boot": true,
+    "quadlet": true,
+    "effective_policy": "operator-managed",
+    "source_sha256": "988a250f2c3ee6fe7865593a8521fecba08b6b50bd9c9fb7a46be74277fc9ef0",
+    "started": "2026-12-15T23:57:56+00:00",
+    "network": "WireGuard",
+    "different_workers": true,
+    "helper_sha256": "5a4e82cf14abdb6bb60dee16aacc9da8d4601a9d1a3c52a9eb0c96bfba982a4d",
+    "before_migration": [
+      "v1",
+      "v1"
+    ],
+    "after_migration": [
+      "v2",
+      "v2"
+    ],
+    "maintenance": [
+      {
+        "host": "b",
+        "stops": {
+          "server_stopping": "2026-12-16T00:00:50Z",
+          "server_stopped": "2026-12-16T00:01:00Z",
+          "keeper_stopping": "2026-12-16T00:01:00Z",
+          "keeper_stopped": "2026-12-16T00:01:00Z"
+        },
+        "server_and_keeper_exit_codes": [
+          0,
+          0
+        ],
+        "boot_started": "2026-12-16T00:01:05+00:00",
+        "changed_boot_id": true,
+        "peer_boot_id_changed": false,
+        "first_tunnel_check_passed": false,
+        "both_reads": [
+          "v2",
+          "v2"
+        ],
+        "verified_at": "2026-12-16T00:02:15+00:00"
+      },
+      {
+        "host": "a",
+        "stops": {
+          "server_stopping": "2026-12-16T00:02:35Z",
+          "server_stopped": "2026-12-16T00:02:35Z",
+          "keeper_stopping": "2026-12-16T00:02:36Z",
+          "keeper_stopped": "2026-12-16T00:02:36Z"
+        },
+        "server_and_keeper_exit_codes": [
+          0,
+          0
+        ],
+        "boot_started": "2026-12-16T00:02:42+00:00",
+        "changed_boot_id": true,
+        "peer_boot_id_changed": false,
+        "first_tunnel_check_passed": true,
+        "both_reads": [
+          "v2",
+          "v2"
+        ],
+        "verified_at": "2026-12-16T00:04:04+00:00"
+      }
+    ],
+    "post_reboot_write": {
+      "started": "2026-12-16T00:04:18+00:00",
+      "verified_at": "2026-12-16T00:04:26+00:00",
+      "both_reads": [
+        "v3",
+        "v3"
+      ],
+      "metrics": [
+        "direct",
+        "collector"
+      ]
+    },
+    "time_evidence": {
+      "observed_after_teardown": "2026-12-16T00:05:02+00:00",
+      "guest_minus_controller_ms": {
+        "a": [
+          -904,
+          -884
+        ],
+        "b": [
+          248,
+          268
+        ]
+      },
+      "stop_order_source": "Serial controller output and per-boot systemd monotonic timestamps",
+      "sequence": [
+        "server stopping",
+        "server stopped",
+        "Keeper stopping",
+        "Keeper stopped"
+      ],
+      "microseconds_from_first_event": {
+        "before_reboot": {
+          "b": [
+            0,
+            9471850,
+            9562286,
+            9842495
+          ],
+          "a": [
+            0,
+            898157,
+            992509,
+            1494842
+          ]
+        },
+        "final": {
+          "b": [
+            0,
+            10066769,
+            10163134,
+            10447110
+          ],
+          "a": [
+            0,
+            1534454,
+            1627564,
+            2133733
+          ]
+        }
+      }
+    },
+    "final_stops": [
+      {
+        "host": "b",
+        "stops": {
+          "server_stopping": "2026-12-16T00:04:31Z",
+          "server_stopped": "2026-12-16T00:04:41Z",
+          "keeper_stopping": "2026-12-16T00:04:42Z",
+          "keeper_stopped": "2026-12-16T00:04:42Z"
+        },
+        "volumes_retained": true,
+        "containers_remaining": 0,
+        "server_and_keeper_exit_codes": [
+          0,
+          0
+        ],
+        "repeated_apply_exit": 1
+      },
+      {
+        "host": "a",
+        "stops": {
+          "server_stopping": "2026-12-16T00:04:41Z",
+          "server_stopped": "2026-12-16T00:04:43Z",
+          "keeper_stopping": "2026-12-16T00:04:43Z",
+          "keeper_stopped": "2026-12-16T00:04:43Z"
+        },
+        "volumes_retained": true,
+        "containers_remaining": 0,
+        "server_and_keeper_exit_codes": [
+          0,
+          0
+        ],
+        "repeated_apply_exit": 1
+      }
+    ]
+  },
+  "test_environment_removed_at": "2026-12-16T00:07:07+00:00"
+}

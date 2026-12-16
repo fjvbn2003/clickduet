@@ -1720,10 +1720,21 @@ def promotion_options(parser):
 
 
 def promotion_time():
-    # The preview and confirmation run in separate processes. Python 3.9 on
-    # macOS measures monotonic() relative to the start of each process.
-    steady = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000_000
-    return int(time.time()), steady
+    # The preview and confirmation run in separate processes. On older
+    # macOS Pythons monotonic() is relative to each process. Read the same
+    # kernel clock on both paths. Python 3.6 only provides clock_gettime().
+    try:
+        clock = time.CLOCK_MONOTONIC
+        if hasattr(time, "clock_gettime_ns"):
+            steady = time.clock_gettime_ns(clock) // 1_000_000_000
+        else:
+            steady = int(time.clock_gettime(clock))
+        wall = int(time.time())
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
+        die("cannot read both system clocks. Keep writes stopped and check the host before retrying.", 1)
+    if wall <= 0 or type(steady) is not int or steady < 0:
+        die("invalid system clock readings. Keep writes stopped and check the host before retrying.", 1)
+    return wall, steady
 
 
 def valid_fence(record):

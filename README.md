@@ -1,15 +1,36 @@
 # clickduet
 
-[![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
-
-[한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Network partition lab](https://github.com/fjvbn2003/duet-lab) · [Two-VM trial](test/results/operations.md) · [Two manual recovery drills](test/results/manual-recovery.md)
-
-[Replay the outage](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse) · [Restore drill](https://fjvbn2003.github.io/duet-lab/recovery.html?engine=clickhouse) · [Compare 12 tools](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md)
+[한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Wiki](https://github.com/fjvbn2003/clickduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
 **Keep a second copy of ClickHouse tables on another server.** Each
 host runs ClickHouse and Keeper in Podman or Docker. One Keeper votes,
 one learns. Compare replicated partitions, inspect the cost of promotion
 and recover inserts left on a returning server.
+
+[After error 319, A held two IDs and B held one](https://fjvbn2003.github.io/duet-lab/cases/clickduet.html). The missing insert reached B without a retry. Keep the request ID and check the actual rows on both sides before sending it again. [Replay the outage](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse).
+
+## When did B fall behind A?
+
+On `main`, choose **Code → Download ZIP**. Open the extracted `clickduet-main` directory or the root of your clone.
+
+In a [separate trial](test/results/two-guest.json), we cut the link between two VMs and wrote `v2` to A. Use Python 3.9+ to replay both reads of one ReplicatedMergeTree row at each step. This example never contacts a server or changes settings.
+
+```sh
+python3 -I -B test/replay.py
+```
+
+Expected output
+
+```text
+clickduet  recorded trial
+connected  A=v1  B=v1  check passed
+partitioned  A=v2  B=v1  peer_unavailable
+reconnected  A=v2  B=v2  check passed
+```
+
+B was missing the latest value. Before retrying an insert, look up its ID on both hosts to avoid duplicating it. The last line confirms that one sample matched.
+
+## Before you deploy
 
 > **Read this first.**
 >
@@ -88,6 +109,12 @@ a different ID could count the event twice.
   promoted Keeper roll back applied entries and abort.
 
 ## Quick start
+
+Use two disposable nodes with synthetic data and dedicated test credentials.
+[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) covers the verified client bundle. Rolling the client back does not undo database changes.
+
+With Podman, [check container DNS on each host](docs/operations.md#podman-network-check)
+before `up`. The server looks up its local Keeper by container name.
 
 Host ports default to `127.0.0.1`. To connect two hosts, replace the
 example addresses with the private link addresses of your servers.
@@ -177,13 +204,26 @@ bin/clickduet promote --plan
 ```
 
 Confirm once within five minutes on the same host, as the same user and
-with the same options. Enter the displayed code and a non-secret incident
-or change reference on separate lines.
+with the same options. Run this block in an interactive terminal only after
+verifying isolation, reconciling accepted requests and accepting the risk of
+loss. Enter the code and a non-secret incident ID when prompted. If unsure,
+cancel input with Ctrl+C and keep writes paused.
 
 ```sh
-read -r CODE
-read -r RECORD
-bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+(
+  if ! test -t 0
+  then
+    printf '%s\n' 'Use an interactive terminal.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Enter the one-time plan code' >&2
+  IFS= read -r CODE || exit 1
+  test -n "$CODE" || exit 1
+  printf '%s\n' 'Enter the incident ID for the verified isolation' >&2
+  IFS= read -r RECORD || exit 1
+  test -n "$RECORD" || exit 1
+  bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+)
 ```
 
 Follow the [recovery and upgrade procedure](docs/recovery.md) to rejoin
@@ -297,3 +337,13 @@ The original performance numbers above come from the one-machine runs.
 ## License
 
 MIT No Attribution. See [LICENSE](LICENSE).
+
+## Related
+
+Two service nodes. No automatic promotion. Check the old writer is isolated before changing who can write.
+
+[Two-VM trial](test/results/operations.md) · [Two manual recovery drills](test/results/manual-recovery.md) · [Expired approval and rejoin](test/results/approval-expiry.md)
+
+[Restore drill](https://fjvbn2003.github.io/duet-lab/recovery.html?engine=clickhouse) · [Compare alternatives](https://fjvbn2003.github.io/duet-lab/compare.html?tool=clickduet&lang=en) · [Tool guide](https://fjvbn2003.github.io/duet-lab/tools.html?tool=clickduet&lang=en) · [12 recovery cases](https://fjvbn2003.github.io/duet-lab/cases/)
+
+[Report a problem or share a trial](https://github.com/fjvbn2003/clickduet/issues/new/choose) · [Branches](BRANCHING.md) · [Security](SECURITY.md)

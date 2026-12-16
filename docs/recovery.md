@@ -1,6 +1,6 @@
 # Manual recovery of a two-node ClickHouse pair
 
-[Two guest-loss drills with manual recovery](../test/results/manual-recovery.md)
+[Two guest-loss drills with manual recovery](../test/results/manual-recovery.md) · [Expired approval and rejoin](../test/results/approval-expiry.md)
 
 [한국어](recovery.ko.md) · [Monitoring](operations.md) · [Overview](../README.md)
 
@@ -18,16 +18,34 @@ bin/clickduet promote --plan
 ```
 
 Confirm once within five minutes on the same host, as the same user and
-with the same options. Enter the displayed code and a non-secret incident
-or change reference on separate lines.
+with the same options. Run this block in an interactive terminal only after
+verifying isolation, reconciling accepted requests and accepting the risk of
+loss. Enter the code and a non-secret incident ID when prompted. If unsure,
+cancel input with Ctrl+C and keep writes paused.
 
 ```sh
-read -r CODE
-read -r RECORD
-bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+(
+  if ! test -t 0
+  then
+    printf '%s\n' 'Use an interactive terminal.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Enter the one-time plan code' >&2
+  IFS= read -r CODE || exit 1
+  test -n "$CODE" || exit 1
+  printf '%s\n' 'Enter the incident ID for the verified isolation' >&2
+  IFS= read -r RECORD || exit 1
+  test -n "$RECORD" || exit 1
+  bin/clickduet promote --confirm "$CODE" --peer-fenced "$RECORD" --accept-data-loss
+)
 ```
 
 ## When to stop
+
+- Confirmation needs both wall time and the system monotonic clock.
+  Stop if either reading is unavailable, moves backwards or reaches
+  five minutes since the plan. Check the host, then review a fresh plan.
+  Never save the code and record ID in a retry script.
 
 - If you cannot establish isolation, stop. A timeout, a DNS failure or a
   refused connection cannot prove the old writer is off. Block automatic
@@ -75,12 +93,13 @@ image, ports and mounts. Verify that backups can be restored.
 1. Fence the old lead independently, including any path for it to reboot.
    A runtime container with automatic removal can disappear before the
    pre-recovery Keeper backup. Do not promote it in place.
-2. On the surviving follow, stop the Keeper service and then the server
-   with `systemctl --user stop NAME-keeper.service NAME.service`. Suspend
-   automatic starts, including on boot. Verify both units are inactive,
-   the two containers are gone, and the original volumes are still present.
-   Preserve both volumes before restarting. Avoid a machine reboot during
-   this handoff.
+2. Suspend automatic starts on the follow, including at boot. If both
+   units are running, [stop the server before Keeper](operations.md#planned-quadlet-stop).
+   Use only the stop steps. Do not reboot during this handoff. Never start
+   a missing service just to stop it. If a unit has failed or a stop
+   is uncertain, pause and inspect both journals and Podman. Verify both
+   units are inactive, both containers are absent and the original
+   volumes are present. Preserve copies of both volumes before restarting.
 3. Run `clickduet up --inspect-follow` on the surviving follow. It requires
    an initialized follow and starts both containers with their persisted
    identity. It waits for the local Keeper log. It skips joining and

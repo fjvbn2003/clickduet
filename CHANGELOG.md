@@ -7,6 +7,20 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Check both local Podman networks for container DNS before starting
+  scenarios and Quadlet tests. Documented the [manual preflight](docs/operations.md#podman-network-check)
+  for operators.
+
+- Added a [planned stop for rootless Quadlets](docs/operations.md#planned-quadlet-stop).
+  Stop and check the server before Keeper. Documented failures during
+  reboot and a grouped stop, and a [two-host retest](test/results/operations.md#stopping-the-server-first).
+  The generated boot order is unchanged.
+
+- Read the system monotonic clock in whole seconds for operator confirmation
+  on Python 3.6, where `clock_gettime_ns` is unavailable. Refuse promotion
+  if either clock cannot be read. The five-minute window and one-use
+  confirmation rules are unchanged.
+
 - Check the actual SQL route from the lead to its returning peer in the
   Quadlet test. Local SQL on the peer can answer sooner. The strict
   startup guard and the requirement for manual recovery are unchanged.
