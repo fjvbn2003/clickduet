@@ -57,6 +57,7 @@ Every run prints, before its results:
 | `dev-arm64-docker-late-rejoin-default-tries.log` | A promote, then 150 s without the old lead, with Keeper's default `configuration_change_tries_count`: the promoted Keeper's log up to "was not accepted by Raft after 20 retries", and its cluster config afterwards (itself only). Three lines that named a directory of the development host or belonged to a mistake in the script were removed, and the stack trace was cut from the error line | no checks; a transcript |
 | `dev-arm64-docker-probe-newid.log` | An earlier form of the Keeper probe in which the promoted Keeper takes a new server id (4) and keeps the Raft port. It still exits 133 when the old voter returns | no checks; a transcript |
 | `dev-arm64-docker-s22-s10.log` | `test/scenarios.sh s22 s10` from 2026-12-25: a resumed promotion, and split brain with NULL rows and a detached partition | 47 ok, 0 failed, 399 s |
+| `routing-arm64-docker.log` | `test/routing.sh` from 2026-12-25 (UTC): the answers of `serve` in every state of a pair. HAProxy and systemd were not installed, so those parts are skipped (exit 77). Four other containers ran on the same engine when it started | 86 ok, 0 failed, 433 s |
 
 The four `0.1.0-arm64` runs were made one after the other on 2026-12-14
 (UTC), on commit `cbc292a` with the code as it is in this repository. The

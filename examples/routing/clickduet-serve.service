@@ -1,0 +1,10 @@
+[Unit]
+Description=clickduet health checks for a load balancer
+
+[Service]
+ExecStart=/usr/bin/python3 %h/clickduet/bin/clickduet serve --listen 192.0.2.11:8124
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

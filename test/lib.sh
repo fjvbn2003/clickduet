@@ -239,7 +239,11 @@ PASS=0; FAIL=0
 ok() { PASS=$((PASS+1)); echo "  ok    $*"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL  $*"; }
 note() { echo "  ..    $*"; }
-check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
+# check TEXT COMMAND...: the command has to succeed. If it fails, the end of its output is shown.
+check() {
+  local d=$1; shift
+  if "$@" > "$WORK/check.out" 2>&1; then ok "$d"; else bad "$d"; tail -n 8 "$WORK/check.out" | sed 's/^/  | /'; fi
+}
 
 # An early return or a scenario with no checks must not silently pass.
 run_scenario() {
@@ -276,4 +280,21 @@ quorum_readback() {
   esac
   count=$(q a -q 'select count() from app.t where id = 2') || return 1
   case "$count" in 0|1) echo "$count";; *) return 1;; esac
+}
+
+# run_header TITLE: what the run was made with
+run_header() {
+  local dig
+  echo "# $1"
+  echo "# started:  $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "# tool:     $($M --version)"
+  echo "# runtime:  $CT, client $($CT version --format '{{.Client.Version}}' 2>/dev/null), server $($CT version --format '{{.Server.Version}}' 2>/dev/null || echo n/a)"
+  echo "# host:     $(uname -s) $(uname -r) $(uname -m)$(command -v sw_vers >/dev/null 2>&1 && echo ", macOS $(sw_vers -productVersion)"); bash $BASH_VERSION; python $(python3 -c 'import platform; print(platform.python_version())')"
+  echo "# engine:   $($CT info --format '{{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.Architecture}}, {{.NCPU}} CPUs, {{.MemTotal}} B' 2>/dev/null || echo n/a)"
+  dig=$($CT image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}(no registry digest: the image was loaded from a file){{end}}' "$IMG" 2>/dev/null)
+  echo "# image:    $IMG"
+  echo "#           id $($CT image inspect --format '{{.Id}}' "$IMG" 2>/dev/null), $($CT image inspect --format '{{.Os}}/{{.Architecture}}, {{.Size}} B' "$IMG" 2>/dev/null)"
+  echo "#           digest $dig"
+  echo "# server:   ClickHouse $($CT run --rm --entrypoint /usr/bin/clickhouse "$IMG" local -q 'select version()' 2>/dev/null)"
+  echo "# other containers running on this engine when the run started: $($CT ps -q | wc -l | tr -d ' ')"
 }

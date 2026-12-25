@@ -7,6 +7,18 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Added `serve`, HTTP health checks for a load balancer. `/lead` and `/write` say
+  where inserts may go, `/read` and `/read-stale` where reads may go. ClickHouse's
+  own `/ping` and `/replicas_status` stay 200 on a follow that refuses inserts and
+  on a lead that was superseded. `serve` only reads. See
+  [docs/routing.md](docs/routing.md), with an HAProxy example and a systemd unit.
+  A new CI job runs both.
+
+- `rejoin` now marks the saved state (`"rejoining": true`) until both replicas are
+  complete, so that `serve` keeps clients away from a half finished one. The mark
+  goes when `rejoin --yes` ends with status 0, or when the node is promoted.
+  Older versions ignore it.
+
 - `verify` no longer reports `IDENTICAL` when the rows that differ hold a
   NULL. The content hash skipped every row with a NULL in any column, so in
   a split brain only the row count was compared. A partition with nothing

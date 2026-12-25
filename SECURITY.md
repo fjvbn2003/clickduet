@@ -73,6 +73,9 @@ the steps to reproduce.
 - **Keeper's four-letter commands and client port are open to the host.**
   Any local user who can connect to `127.0.0.1:9181` can read and change
   Keeper's data. clickduet 0.1.0 sets no Keeper ACL.
+- **`serve` has no login and no TLS.** Whoever reaches its port can read roles,
+  epochs, the replication delay and the number of read-only tables. It listens on
+  `127.0.0.1` unless you pass `--listen`. Admit only the load balancer.
 - **Backups made by `promote` and `rejoin`** (`keeper-backup-*` in the config
   directory) contain Keeper's log and snapshots: table definitions, part
   names and checksums, not rows. They are never deleted by the tool.

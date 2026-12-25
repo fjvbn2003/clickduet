@@ -4,7 +4,7 @@
 
 [Rolling reboot on two guests](../test/results/operations.md#rolling-reboot) · [Observations](../test/results/rolling-reboot.json)
 
-[한국어](operations.ko.md) · [Quick start](../README.md#quick-start) · [Security](../SECURITY.md)
+[한국어](operations.ko.md) · [Quick start](../README.md#quick-start) · [Routing](routing.md) · [Security](../SECURITY.md)
 
 ## Podman network check
 

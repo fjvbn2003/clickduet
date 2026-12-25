@@ -1,0 +1,232 @@
+== the examples and the documentation show the same text
+...........
+----------------------------------------------------------------------
+Ran 11 tests in 0.013s
+
+OK
+Test run cd-eb7c9ead28c6911c574161d9
+# clickduet routing
+# started:  2026-12-25T23:42:42Z
+# tool:     clickduet 0.1.0
+# runtime:  docker, client 29.7.2, server 29.7.2
+# host:     Darwin 25.5.0 arm64, macOS 26.5.2; bash 3.2.57(1)-release; python 3.9.6
+# engine:   Docker Desktop, kernel 7.0.12-linuxkit, aarch64, 10 CPUs, 8319504384 B
+# image:    docker.io/clickhouse/clickhouse-server:26.8
+#           id sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6, linux/arm64, 263468124 B
+#           digest clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
+# server:   ClickHouse 26.8.61.11
+# other containers running on this engine when the run started: 4
+== haproxy: the write and the read port through every state of a pair
+  haproxy is not installed here. Only the answers it would act on are checked.
+  | replaced: bind 127.0.0.1:58903
+  | replaced: default-server check port 58902 inter 2s downinter 1s fall 2 rise 1 on-marked-down shutdown-sessions
+  | replaced: server clickhouse1 127.0.0.1:58905
+  | replaced: server clickhouse2 [::1]:58906
+  | replaced: bind 127.0.0.1:58904
+  | replaced: default-server check port 58902 inter 2s downinter 1s fall 2 rise 1 on-marked-down shutdown-sessions
+  | replaced: server clickhouse1 127.0.0.1:58905
+  | replaced: server clickhouse2 [::1]:58906
+  | replaced: default-server check port 58902 inter 2s downinter 1s fall 2 rise 1 on-marked-down shutdown-sessions
+  | replaced: server clickhouse1 127.0.0.1:58905
+  | replaced: server clickhouse2 [::1]:58906
+  CPU time in 60 s, without serve: server A 2855 ms, server B 2998 ms
+  ok    /lead is 200 on a: a healthy pair, A leads (after 165 ms)
+  ok    /write is 200 on both: a healthy pair, A leads (after 2 ms)
+  ok    /read is 200 on both: a healthy pair, A leads (after 2 ms)
+  ok    /read-stale is 200 on both: a healthy pair, A leads (after 2 ms)
+  | /state on b: {"lag_seconds": 0, "nodes": {"local": {"age_seconds": 0.4, "epoch": 1, "role": "follow", "up": true}, "peer": {"age_seconds": 0.4, "epoch": 1, "role": "lead", "up": true}}, "read_only_tables": 0}
+  | lead: not_lead  write: yes  read: yes  read_stale: yes
+  CPU time in 60 s, with serve on both: server A 5589 ms, server B 5732 ms
+  -- tables are created and dropped all the time
+  ok    /lead on a stays 200 while 40 tables are created and dropped (15 s, longest time away from 200: 0 ms)
+  ok    /read on b stays 200 while 40 tables are created and dropped (15 s, longest time away from 200: 0 ms)
+  -- the client of a probe on the lead A is killed, 5 times
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    /lead on a stays 200 apart from the repeated probe (20 s, longest time away from 200: 122 ms)
+  probes in system.query_log of A: 0
+  -- the server of the follow B is stopped
+  ok    /lead is 200 on a: B is stopped (after 2 ms)
+  ok    /write is 200 on a: B is stopped (after 2 ms)
+  ok    /read is 200 on a: B is stopped (after 2 ms)
+  ok    /read-stale is 200 on a: B is stopped (after 2 ms)
+  ok    /lead is 200 on a: B is back (after 2 ms)
+  ok    /write is 200 on both: B is back (after 3434 ms)
+  ok    /read is 200 on both: B is back (after 2 ms)
+  ok    /read-stale is 200 on both: B is back (after 2 ms)
+  ok    /lead on a stays 200 through the stop of B (6 s, longest time away from 200: 0 ms)
+  -- the server process of the follow B hangs
+  ok    /lead is 200 on a: B hangs (after 2 ms)
+  ok    /write is 200 on a: B hangs (after 3779 ms)
+  ok    /read is 200 on a: B hangs (after 2 ms)
+  ok    /read-stale is 200 on a: B hangs (after 2 ms)
+  ok    clients in the containers after 15 s: 0 in A, 0 in B
+  ok    /lead is 200 on a: B continues (after 2 ms)
+  ok    /write is 200 on both: B continues (after 1243 ms)
+  ok    /read is 200 on both: B continues (after 2 ms)
+  ok    /read-stale is 200 on both: B continues (after 2 ms)
+  ok    /lead on a stays 200 through the hang of B (20 s, longest time away from 200: 0 ms)
+  -- both containers of the lead A are frozen
+  ok    /lead is 200 on none: A is frozen, B has nobody to ask (after 2725 ms)
+  ok    /write is 200 on none: A is frozen, B has nobody to ask (after 3 ms)
+  ok    /read is 200 on none: A is frozen, B has nobody to ask (after 2 ms)
+  ok    /read-stale is 200 on b: A is frozen, B has nobody to ask (after 2 ms)
+  | /state on b: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 2.1, "epoch": 1, "role": "follow", "up": true}, "peer": {"age_seconds": 3.3, "epoch": 1, "role": "lead", "up": true}}, "read_only_tables": 0}
+  | lead: keeper_unavailable not_lead  write: keeper_unavailable  read: keeper_unavailable  read_stale: yes
+  ok    ClickHouse's own /ping on b says 200 in this state
+  ok    ClickHouse's own /replicas_status on b says 200 in this state
+  | system.replicas on b (tables, read-only tables, largest absolute_delay): [2, 0, 0]
+  ok    /lead is 200 on a: A continues (after 58 ms)
+  ok    /write is 200 on both: A continues (after 2 ms)
+  ok    /read is 200 on both: A continues (after 2 ms)
+  ok    /read-stale is 200 on both: A continues (after 2 ms)
+  ok    /read-stale on b stays 200 through the loss of the lead (3 s, longest time away from 200: 0 ms)
+  -- the lead A is killed, then B is promoted by hand
+  ok    /lead is 200 on none: A is killed (after 1394 ms)
+  ok    /write is 200 on none: A is killed (after 1578 ms)
+  ok    /read is 200 on none: A is killed (after 2 ms)
+  ok    /read-stale is 200 on b: A is killed (after 2 ms)
+  | /state on b: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 3.8, "epoch": 1, "role": "follow", "up": true}, "peer": {"age_seconds": 26.9, "epoch": null, "role": null, "up": false}}, "read_only_tables": 2}
+  | lead: keeper_unavailable not_lead tables_read_only  write: keeper_unavailable tables_read_only  read: keeper_unavailable tables_read_only  read_stale: yes
+  ok    ClickHouse's own /ping on b says 200 in this state
+  ok    ClickHouse's own /replicas_status on b says 200 in this state
+  | system.replicas on b (tables, read-only tables, largest absolute_delay): [2, 2, 0]
+  plan and promote took 27985 ms
+  ok    /lead is 200 on b: B is promoted (after 864 ms)
+  ok    /write is 200 on b: B is promoted (after 2 ms)
+  ok    /read is 200 on b: B is promoted (after 2 ms)
+  ok    /read-stale is 200 on b: B is promoted (after 2 ms)
+  ok    /read-stale on b stays 200 through kill and promote (54 s, longest time away from 200: 0 ms)
+  -- the superseded lead A comes back. up refuses to start its Keeper, its server answers
+  ok    up exits 1 and the server of A runs
+  | /state on a: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 0.2, "epoch": 1, "role": "lead", "up": true}, "peer": {"age_seconds": 1.9, "epoch": 2, "role": "lead", "up": true}}, "read_only_tables": 2}
+  | lead: keeper_unavailable superseded tables_read_only  write: keeper_unavailable superseded tables_read_only  read: keeper_unavailable superseded tables_read_only  read_stale: superseded
+  ok    ClickHouse's own /ping on a says 200 in this state
+  ok    ClickHouse's own /replicas_status on a says 200 in this state
+  | system.replicas on a (tables, read-only tables, largest absolute_delay): [2, 2, 1798242454]
+  ok    /lead on a is never 200 while A is superseded (11 s, 200 for 0 ms)
+  ok    /write on a is never 200 while A is superseded (11 s, 200 for 0 ms)
+  ok    /read on a is never 200 while A is superseded (11 s, 200 for 0 ms)
+  ok    /read-stale on a is never 200 while A is superseded (11 s, 200 for 0 ms)
+  ok    /lead on b stays 200 after the return of A (11 s, longest time away from 200: 0 ms)
+  -- A rejoins
+  rejoin took 15755 ms
+  ok    /lead is 200 on b: A follows B (after 2 ms)
+  ok    /write is 200 on both: A follows B (after 753 ms)
+  ok    /read is 200 on both: A follows B (after 2 ms)
+  ok    /read-stale is 200 on both: A follows B (after 2 ms)
+  ok    /lead on b stays 200 through the rejoin of A (16 s, longest time away from 200: 0 ms)
+  -- the link is cut. B still leads, A cannot know what it misses
+  ok    /lead is 200 on b: the link is cut (after 2 ms)
+  ok    /write is 200 on b: the link is cut (after 2624 ms)
+  ok    /read is 200 on b: the link is cut (after 2 ms)
+  ok    /read-stale is 200 on both: the link is cut (after 2 ms)
+  | /state on a: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 5.0, "epoch": 2, "role": "follow", "up": true}, "peer": {"age_seconds": 33.3, "epoch": null, "role": null, "up": false}}, "read_only_tables": 2}
+  | lead: keeper_unavailable not_lead tables_read_only  write: keeper_unavailable tables_read_only  read: keeper_unavailable tables_read_only  read_stale: yes
+  ok    ClickHouse's own /ping on a says 200 in this state
+  ok    ClickHouse's own /replicas_status on a says 200 in this state
+  | system.replicas on a (tables, read-only tables, largest absolute_delay): [2, 2, 0]
+  ok    /lead on b stays 200 through the cut (33 s, longest time away from 200: 0 ms)
+  -- A is promoted although B still runs: two leads that cannot see each other
+  ok    /lead is 200 on both: both say they lead (after 268 ms)
+  -- the link is back. The node with the higher epoch stays open
+  ok    /lead is 200 on a: B is superseded (after 509 ms)
+  ok    /write is 200 on a: B is superseded (after 2 ms)
+  ok    /read is 200 on a: B is superseded (after 2 ms)
+  ok    /read-stale is 200 on a: B is superseded (after 2 ms)
+  | /state on b: {"lag_seconds": 0, "nodes": {"local": {"age_seconds": 0.5, "epoch": 2, "role": "lead", "up": true}, "peer": {"age_seconds": 0.4, "epoch": 3, "role": "lead", "up": true}}, "read_only_tables": 0}
+  | lead: superseded  write: superseded  read: superseded  read_stale: superseded
+  ok    ClickHouse's own /ping on b says 200 in this state
+  ok    ClickHouse's own /replicas_status on b says 200 in this state
+  | system.replicas on b (tables, read-only tables, largest absolute_delay): [2, 0, 0]
+  ok    /lead on b is never 200 after it lost sight of A again (15 s, 200 for 0 ms)
+  ok    /lead is 200 on a: back to normal, A leads (after 2 ms)
+  ok    /write is 200 on both: back to normal, A leads (after 1391 ms)
+  ok    /read is 200 on both: back to normal, A leads (after 2 ms)
+  ok    /read-stale is 200 on both: back to normal, A leads (after 2 ms)
+  ok    verify says IDENTICAL
+  | serve a: serving health checks for node cd-eb7c9ead28c6911c574161d9-a on 127.0.0.1 port 58902
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: no (keeper_unavailable peer_unchecked superseded tables_read_only)  /write: no (keeper_unavailable peer_unchecked superseded tables_read_only)  /read: no (keeper_unavailable peer_unchecked superseded tables_read_only)  /read-stale: no (peer_unchecked superseded)
+  | serve a: /lead: no (keeper_unavailable superseded tables_read_only)  /write: no (keeper_unavailable superseded tables_read_only)  /read: no (keeper_unavailable superseded tables_read_only)  /read-stale: no (superseded)
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: no (not_lead peer_unchecked)  /write: no (peer_unchecked)  /read: no (peer_unchecked)  /read-stale: no (peer_unchecked)
+  | serve a: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable not_lead)  /write: no (keeper_unavailable)  /read: no (keeper_unavailable)  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable not_lead tables_read_only)  /write: no (keeper_unavailable tables_read_only)  /read: no (keeper_unavailable tables_read_only)  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable promotion_unfinished tables_read_only)  /write: no (keeper_unavailable promotion_unfinished tables_read_only)  /read: no (keeper_unavailable promotion_unfinished tables_read_only)  /read-stale: yes
+  | serve a: /lead: no (tables_read_only)  /write: no (tables_read_only)  /read: no (tables_read_only)  /read-stale: yes
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve b: serving health checks for node cd-eb7c9ead28c6911c574161d9-b on ::1 port 58902
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead peer_unchecked)  /write: no (peer_unchecked)  /read: no (peer_unchecked)  /read-stale: no (peer_unchecked)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead peer_unchecked)  /write: no (peer_unchecked)  /read: no (peer_unchecked)  /read-stale: no (peer_unchecked)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable not_lead)  /write: no (keeper_unavailable)  /read: no (keeper_unavailable)  /read-stale: yes
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable not_lead)  /write: no (keeper_unavailable)  /read: no (keeper_unavailable)  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable not_lead tables_read_only)  /write: no (keeper_unavailable tables_read_only)  /read: no (keeper_unavailable tables_read_only)  /read-stale: yes
+  | serve b: /lead: no (promotion_unfinished tables_read_only)  /write: no (promotion_unfinished tables_read_only)  /read: no (promotion_unfinished tables_read_only)  /read-stale: yes
+  | serve b: /lead: no (tables_read_only)  /write: no (tables_read_only)  /read: no (tables_read_only)  /read-stale: yes
+  | serve b: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (superseded)  /write: no (superseded)  /read: no (superseded)  /read-stale: no (superseded)
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead peer_unchecked rejoin_unfinished)  /write: no (peer_unchecked rejoin_unfinished)  /read: no (peer_unchecked rejoin_unfinished)  /read-stale: no (peer_unchecked rejoin_unfinished)
+  | serve b: /lead: no (not_lead rejoin_unfinished)  /write: no (rejoin_unfinished)  /read: no (rejoin_unfinished)  /read-stale: no (rejoin_unfinished)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | who answers 200 on /lead /write /read /read-stale, at each change:
+  | 1798242260800 ? ? ? ?
+  | 1798242260854 none none none none
+  | 1798242260965 a both both both
+  | 1798242337704 none b b b
+  | 1798242337818 a both both both
+  | 1798242342038 none b b b
+  | 1798242342147 a both both both
+  | 1798242346318 none b b b
+  | 1798242346440 a both both both
+  | 1798242350621 none b b b
+  | 1798242350743 a both both both
+  | 1798242354919 none b b b
+  | 1798242355034 a both both both
+  | 1798242359060 a a a a
+  | 1798242364482 a both both both
+  | 1798242368594 a a a a
+  | 1798242385225 a both both both
+  | 1798242387898 a a a both
+  | 1798242388190 none none none b
+  | 1798242388760 a both both both
+  | 1798242390771 none b b b
+  | 1798242392364 none none none b
+  | 1798242443114 none b b b
+  | 1798242443175 b b b b
+  | 1798242471479 b both both both
+  | 1798242474407 b b b both
+  | 1798242534553 both both both both
+  | 1798242545194 a a a a
+  | 1798242588942 a both both both
+  skipped: HAProxy itself did not run, because it is not installed. The checks above are about the nodes and serve only.
+== systemd: the user unit
+  skipped: systemd is not installed here
+== result: 86 ok, 0 failed, parts skipped: haproxy systemd (433 s)
+exit=77
