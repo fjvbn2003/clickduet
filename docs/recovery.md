@@ -64,6 +64,34 @@ before the operation, including attempts that subsequently fail. Restrict
 the operator account. Do not pipe the preview into confirmation. This
 workflow relies on independent fencing, access control and change review.
 
+### A promotion that stopped half way
+
+`promote` writes the new role and epoch to disk before it starts Keeper in
+recovery mode. If Keeper needs longer than `--wait` (default 120 s), or the
+command or the host stops there, this node already says it is the lead but
+does not take writes reliably yet. `promote` prints this and exits 1. The
+plan code is used up and a new plan is refused. `up` also refuses and leaves
+both containers as they are.
+
+Look at the Keeper log and check that the old lead is still isolated. Then
+continue on the same node:
+
+```sh
+bin/clickduet promote --resume --peer-fenced RECORD
+```
+
+It starts the server if needed, asks the peer again and stops if it answers.
+A Keeper that recovered in the meantime is kept. Otherwise its data is
+backed up once more and the recovery is repeated. You can run it again.
+Without Keeper data it stops, because an empty Keeper knows none of the
+tables. Finish this before you run `rejoin` on the old lead. A
+node that an earlier version left in this state is recognised only by its
+recovery container, so resume there before you run `down`.
+
+If only the last step fails, `promote` says that the recovery is done and
+prints `up --alone --peer-fenced RECORD` instead. Keep the old lead isolated
+and run that.
+
 ### Keeper and a returning lead
 
 For a planned change, stop application writes, wait for synchronization
@@ -121,7 +149,10 @@ If the server is stopped the preview cannot contact the remote lead.
 Verify both roles directly, then confirm with `clickduet rejoin --yes`.
 This starts the local server if needed and replaces Keeper state. Its
 Keeper backup covers coordination state only. Keep a separate data backup.
-Inspect detached parts with `clickduet salvage`. Review missing IDs and
+Inspect detached parts with `clickduet salvage`. It reads the parts `rejoin`
+set aside and lists the others as skipped, for example a partition you took
+out with `ALTER TABLE ... DETACH`. Add `--include-detached` only if you want
+those rows back too. Review missing IDs and
 duplicates before considering `salvage --apply`. Test a restore of every
 table engine used by the application.
 

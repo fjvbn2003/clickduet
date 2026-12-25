@@ -260,6 +260,7 @@ class KeeperPromotion(unittest.TestCase):
             plan=False,
             confirm="a" * 24,
             peer_fenced="test-1",
+            resume=False,
             wait=10,
         )
         self.macros = [["duet_node", "2"], ["duet_role", "follow"], ["duet_epoch", "1"]]
@@ -341,6 +342,19 @@ class KeeperPromotion(unittest.TestCase):
         self.gate.assert_not_called()
         self.stop.assert_not_called()
 
+    def test_the_new_role_is_saved_with_a_mark_before_keeper_recovers(self):
+        saved = []
+        self.args.wait = 0
+        with mock.patch.dict(
+            self.promote.__globals__,
+            write_configs=lambda st, **_kw: saved.append((st["role"], st["epoch"], st.get("recovering"))),
+            launch_keeper=mock.Mock(),
+            keeper_members=mock.Mock(return_value=None),
+        ):
+            self.assertEqual(self.promote(self.args), 1)
+        self.assertEqual(saved, [("lead", 2, True)])
+        self.assertIn("--resume", "".join(call[0][0] for call in self.promote.__globals__["say"].call_args_list))
+
     def test_live_macros_must_match_disk(self):
         for result in ([], self.macros[:-1], self.macros[:-1] + [["duet_epoch", "2"]]):
             self.query.return_value = result
@@ -379,6 +393,183 @@ class KeeperPromotion(unittest.TestCase):
         ):
             with self.assertRaises(SystemExit):
                 identity(self.st, "candidate")
+
+
+class UnfinishedPromotion(unittest.TestCase):
+    """After the role changed on disk, a failed wait must leave a way to finish."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.st = dict(name="b", node=2, role="lead", epoch=3, runtime="docker", conf=folder.name,
+                       keeper_data="b-keeper-data", hosts={"1": "a", "2": "b"}, networks=[])
+        self.saved = []
+        self.events = []
+        self.label = ""
+        self.members = mock.Mock(return_value={2: "participant"})
+        self.status = "running"
+        self.peer = mock.Mock(return_value=(None, "no connection: timed out"))
+        self.args = argparse.Namespace(name="b", plan=False, confirm=None, accept_data_loss=False,
+                                       peer_fenced="INC-37", resume=True, wait=0)
+
+        def engine(cmd, **_kwargs):
+            self.assertEqual(cmd[1:3], ["container", "inspect"])
+            return (0, self.label + "\n", "") if self.label else (1, "", "no such container")
+
+        def event(kind, result=None):
+            def note(*args, **kwargs):
+                self.events.append((kind, kwargs.get("recover") or kwargs.get("keeper_alone") or False))
+                return result
+            return note
+
+        patch = mock.patch.dict(
+            tool["cmd_promote"].__globals__,
+            load_state=lambda _args, must=True: self.st,
+            save_state=lambda st: self.saved.append(dict(st)),
+            run=mock.Mock(side_effect=engine),
+            keeper_members=self.members,
+            container_state=lambda *_args: (self.status, 0),
+            peer_facts=self.peer,
+            ensure_network=mock.Mock(),
+            start_server=event("server"),
+            stop_container=event("stop", "k" * 64),
+            backup_keeper=event("backup", "/backup"),
+            remove_stopped=event("rm"),
+            remove=event("remove"),
+            write_configs=event("config"),
+            launch_keeper=event("launch"),
+            wait_writable=mock.Mock(return_value=0.1),
+            stuck_fetches=mock.Mock(return_value=0),
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.out = io.StringIO()
+        for stream in (contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.out)):
+            stream.__enter__()
+            self.addCleanup(stream.__exit__, None, None, None)
+
+    def promote(self, **changes):
+        for key, value in changes.items():
+            setattr(self.args, key, value)
+        return tool["cmd_promote"](self.args)
+
+    def refused(self, **changes):
+        with self.assertRaises(SystemExit) as exc:
+            self.promote(**changes)
+        self.assertEqual(exc.exception.code, 1)
+        self.assertEqual(self.events, [])
+
+    def test_failed_wait_is_recorded_and_names_the_next_command(self):
+        self.st["recovering"] = True
+        self.members.return_value = None
+        self.assertEqual(self.promote(), 1)
+        self.assertTrue(self.st["recovering"])
+        self.assertIn("promote --resume --peer-fenced", self.out.getvalue())
+
+    def test_a_recovered_keeper_is_kept_and_the_mark_is_cleared_at_the_end(self):
+        self.st["recovering"] = True
+        self.assertEqual(self.promote(), 0)
+        self.assertEqual(self.events, [("server", False), ("remove", False), ("config", False), ("launch", False)])
+        self.assertNotIn("recovering", self.saved[-1])
+        self.assertIn("PROMOTED", self.out.getvalue())
+
+    def test_the_mark_is_gone_once_the_normal_keeper_was_started(self):
+        # A mark left behind would make `up` refuse later, when the old lead already follows this node.
+        self.st["recovering"] = True
+        with mock.patch.dict(tool["cmd_promote"].__globals__, keeper_serving=mock.Mock(return_value=False)):
+            self.assertEqual(self.promote(), 1)
+        self.assertEqual(self.events[-1], ("launch", False))
+        self.assertNotIn("recovering", self.saved[-1])
+        self.assertFalse(tool["unfinished_promotion"](self.st))
+        self.assertIn("up --alone --peer-fenced", self.out.getvalue())
+        self.assertNotIn("--resume", self.out.getvalue())
+
+    def test_a_stopped_keeper_is_backed_up_and_recovered_again(self):
+        self.st["recovering"] = True
+        self.status = "exited"
+        self.assertEqual(self.promote(), 0)
+        self.assertEqual([kind for kind, _ in self.events[:6]], ["server", "stop", "backup", "rm", "config", "launch"])
+        self.assertEqual(self.events[4:6], [("config", True), ("launch", True)])
+        self.assertEqual(self.events[-1], ("launch", False))
+
+    def test_a_missing_or_empty_keeper_store_is_not_recovered(self):
+        self.st["recovering"] = True
+        store = os.path.join(self.st["conf"], "store")
+        os.mkdir(store)
+        copied = []
+
+        def engine(cmd, **_kwargs):
+            if cmd[1:3] == ["volume", "inspect"]:
+                return 1, "", "Error: no such volume: b-keeper-data"
+            if cmd[1] == "create":
+                return 0, "f" * 64 + "\n", ""
+            self.assertEqual(cmd[1], "cp")
+            copied.append(cmd[-1])
+            if self.filled:
+                os.mkdir(os.path.join(cmd[-1], "log"))
+                with open(os.path.join(cmd[-1], "log", "changelog_1_10.bin"), "w") as f:
+                    f.write("x")
+            return 0, "", ""
+
+        self.filled = False
+        with mock.patch.dict(tool["cmd_promote"].__globals__, backup_keeper=tool["backup_keeper"], run=engine,
+                             stop_container=lambda *_a, **_k: False):
+            for data in ("b-keeper-data", store):
+                self.st.update(keeper_data=data, image="image")
+                self.status = None
+                with self.subTest(data=data), self.assertRaises(SystemExit) as exc:
+                    self.promote()
+                self.assertEqual(exc.exception.code, 1)
+                self.assertNotIn(("launch", True), self.events)
+            self.filled = True
+            self.assertEqual(self.promote(), 0)
+        self.assertEqual(len(copied), 2)
+        self.assertIn(copied[-1], self.out.getvalue())
+
+    def test_a_state_without_the_mark_is_recognised_by_the_recovery_container(self):
+        self.refused()                                              # an ordinary lead: nothing to resume
+        self.label = tool["launch_label"](self.st)
+        self.refused()                                              # its normal Keeper
+        self.label = tool["launch_label"](self.st, recover=True)
+        self.refused(resume=False)
+        self.assertIn("promote --resume --peer-fenced", self.out.getvalue())
+        self.assertEqual(self.promote(resume=True), 0)
+
+    def test_resuming_needs_a_fence_record_and_an_absent_peer(self):
+        self.st["recovering"] = True
+        for changes in (dict(peer_fenced=None), dict(peer_fenced="yes"), dict(peer_fenced="INC-37", plan=True),
+                        dict(plan=False, resume=False)):
+            self.refused(**changes)
+        self.peer.return_value = (dict(node=1, role="lead", epoch=2), None)
+        with self.assertRaises(SystemExit):
+            self.promote(resume=True)
+        self.assertEqual(self.events, [("server", False)])
+
+    def test_a_follow_cannot_resume(self):
+        self.st.update(role="follow", recovering=True)
+        self.refused()
+
+    def test_up_leaves_the_working_keeper_alone(self):
+        self.st["recovering"] = True
+        args = argparse.Namespace(name="b", inspect_follow=False, alone=False, peer_fenced=None, role=None,
+                                  image=None, set_image=False, dry_run=False)
+        with self.assertRaises(SystemExit) as exc:
+            tool["cmd_up"](args)
+        self.assertEqual(exc.exception.code, 1)
+        self.assertEqual(self.events, [])
+        self.assertIn("promote --resume --peer-fenced", self.out.getvalue())
+
+
+class Waiting(unittest.TestCase):
+    def test_a_wall_clock_step_neither_ends_nor_extends_a_wait(self):
+        for step in (3600, -3600):
+            ticks = iter(range(1000))
+            wall = iter([0] + [step] * 1000)
+            looks = []
+            with self.subTest(step=step), mock.patch("time.monotonic", lambda: next(ticks)), \
+                    mock.patch("time.time", lambda: next(wall)), mock.patch("time.sleep"):
+                self.assertIsNone(tool["wait_for"](lambda: looks.append(1), 5))
+            self.assertEqual(len(looks), 5)
 
 
 class KeeperHandshake(unittest.TestCase):

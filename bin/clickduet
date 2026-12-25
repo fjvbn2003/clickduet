@@ -364,9 +364,9 @@ def sql(st, query, timeout=60, where="local", extra=()):
 PEER_SETTINGS = " SETTINGS connect_timeout_with_failover_ms = 1500, connections_with_failover_max_tries = 1"
 
 
-def peer_sql(st, select, timeout=30):
+def peer_sql(st, select, timeout=30, extra=()):
     """A SELECT that reads from the peer through the one-replica cluster. `select` must contain {peer}."""
-    return sql(st, select.replace("{peer}", PEER) + PEER_SETTINGS, timeout=timeout, where="peer")
+    return sql(st, select.replace("{peer}", PEER) + PEER_SETTINGS, timeout=timeout, where="peer", extra=extra)
 
 
 def macros_of(rows):
@@ -520,12 +520,12 @@ def keeper_serving(st):
 
 
 def wait_for(fn, seconds, step=0.2):
-    end = time.time() + seconds
+    end = time.monotonic() + seconds
     while True:
         r = fn()
         if r:
             return r
-        if time.time() >= end:
+        if time.monotonic() >= end:
             return None
         time.sleep(step)
 
@@ -805,19 +805,20 @@ def check_stopped_store(st, source_id):
         die("cannot match the stopped Keeper to the configured store. Preserve both and inspect mounts.", 1)
 
 
-def backup_keeper(st, tag, offline=False, source_id=None):
-    """Copy the confirmed store without reopening the stopped voter's launch mount."""
+def backup_keeper(st, tag, offline=False, source_id=None, required=False):
+    """Copy the confirmed store without reopening the stopped voter's launch mount.
+    offline: there is no container to match. required: then a missing or empty store is an error."""
     rt, volume = st["runtime"], st["keeper_data"]
     if not offline:
         if not source_id:
             die("missing stopped Keeper identity", 1)
         check_stopped_store(st, source_id)
-    elif volume.startswith("/"):
+    elif volume.startswith("/") and not required:
         return None   # empty_store moves the entire host directory aside
     if not volume.startswith("/"):
         rc, _, err = run([rt, "volume", "inspect", volume], timeout=30)
         if rc:
-            if offline and "no such volume" in err.lower():
+            if offline and not required and "no such volume" in err.lower():
                 return None   # rejoining after loss of both disks
             die("cannot inspect Keeper volume %s (%s)" % (volume, err.strip()), 1)
     # A stopped container's other mounts can no longer be opened by Docker cp.
@@ -836,6 +837,7 @@ def backup_keeper(st, tag, offline=False, source_id=None):
             die("could not back up Keeper (%s). Source retained. Incomplete copy in %s." % (err.strip(), dest), 1)
         if not offline:
             check_stopped_store(st, source_id)
+        if not offline or required:
             if not any(stat.S_ISREG(entry.st_mode) and entry.st_size > 0
                        for folder in ("log", "snapshots")
                        for root, _, files in os.walk(os.path.join(dest, folder))
@@ -1086,6 +1088,9 @@ def cmd_up(args):
             say(" ".join(shlex.quote(c) for c in server_cmd(st)))
             say(" ".join(shlex.quote(c) for c in keeper_cmd(st)))
             return 0
+        if unfinished_promotion(st):
+            die("the promotion of this node to epoch %d did not finish. Nothing was started or stopped. %s"
+                % (st["epoch"], RESUME), 1)
     # Without the voter the learner cannot form a quorum. In inspection mode
     # let it serve diagnostic commands after a short initial wait. It still
     # has no vote. Normal startup and promotion regenerate the regular config.
@@ -1583,8 +1588,10 @@ def definition_diff(a, b):
 def content(st, db, tbl, part_id, where):
     """(row count, order-independent hash of every row) of one partition, on this node or on the peer."""
     src = "%s.%s" % (qi(db), qi(tbl)) if where == "local" else "clusterAllReplicas('{peer}', %s, %s)" % (qi(db), qi(tbl))
-    q = "SELECT count(), sum(cityHash64(*)) FROM %s WHERE _partition_id = %s" % (src, qs(part_id))
-    r = sql(st, q, timeout=3600) if where == "local" else peer_sql(st, q, timeout=3600)
+    # cityHash64 of a list is NULL as soon as one value is, and sum() skips NULL: such a row would not count.
+    # The hash of a tuple covers its NULLs. `*` alone leaves out MATERIALIZED columns.
+    q = "SELECT count(), sum(cityHash64(tuple(*))) FROM %s WHERE _partition_id = %s" % (src, qs(part_id))
+    r = (sql if where == "local" else peer_sql)(st, q, timeout=3600, extra=("--asterisk_include_materialized_columns", "1"))
     if len(r) != 1 or len(r[0]) != 2 or not all(re.fullmatch("[0-9]{1,20}", n) for n in r[0]):
         raise SqlError(where, "invalid partition aggregate")
     return (int(r[0][0]), r[0][1])
@@ -1692,7 +1699,7 @@ def cmd_verify(args):
 
 def wait_writable(st, seconds):
     """Until no replicated table is read-only and a row can be inserted. Returns seconds waited or None."""
-    t0 = time.time()
+    t0 = time.monotonic()
 
     def writable():
         try:
@@ -1703,7 +1710,7 @@ def wait_writable(st, seconds):
             return True
         except (SqlError, IndexError, ValueError):
             return False
-    return time.time() - t0 if wait_for(writable, seconds, 0.3) else None
+    return time.monotonic() - t0 if wait_for(writable, seconds, 0.3) else None
 
 
 # Each CLI is a standalone file, including in an offline bundle.
@@ -1846,8 +1853,99 @@ def recovery_view(st):
     return dict(settings=st, server=server, keeper=keeper, log=positions)
 
 
+def unfinished_promotion(st):
+    """This node's state says lead, but its recovery Keeper was not yet replaced by the normal one."""
+    if st["role"] != "lead":
+        return False
+    if st.get("recovering"):
+        return True
+    # a state written before the mark existed: the recovery container itself still says so
+    rc, out, _ = run([st["runtime"], "container", "inspect", "--format", '{{index .Config.Labels "%s"}}' % LAUNCH_LABEL,
+                      st["name"] + "-keeper"], timeout=20)
+    return rc == 0 and out.strip() == launch_label(st, recover=True)
+
+
+RESUME = ("Keep the old lead fenced, then continue with `clickduet promote --resume --peer-fenced RECORD` "
+          "(the same --name and --conf).")
+
+
+def finish_promotion(args, st, backup, t0, recovered=False):
+    """From the stopped, backed up and removed learner Keeper to a lead that takes writes."""
+    name = st["name"] + "-keeper"
+    if not recovered:
+        write_configs(st, keeper_alone=True)
+        launch_keeper(st, recover=True)
+        if not wait_for(lambda: keeper_members(st) == {st["node"]: "participant"}, args.wait, 0.2):
+            say("Keeper did not finish the recovery within %d s.%s"
+                % (args.wait, " Its data before the attempt is in %s." % backup if backup else ""))
+            say("See `%s logs %s`. This node's state now says lead, epoch %d." % (st["runtime"], name, st["epoch"]))
+            say(RESUME)
+            return 1
+    t_keeper = time.monotonic() - t0
+    # Again without the flag, already listing the other node as the
+    # learner it will be after `rejoin`. Keeper adds it to the cluster when it first shows up.
+    remove(st, name, 30)
+    write_configs(st)
+    launch_keeper(st)
+    # Clear the mark before the wait. If this process dies in it, the node is an ordinary lead, and the old lead
+    # may well rejoin it. A mark left behind would make a later `up` refuse with a healthy follow in place.
+    st.pop("recovering", None)
+    save_state(st)
+    if not wait_for(lambda: keeper_serving(st), args.wait, 0.2):
+        say("Keeper did not come back after the recovery; see `%s logs %s`" % (st["runtime"], name))
+        say("The recovery itself is done. Keep the old lead fenced, then run `clickduet up --alone --peer-fenced RECORD`")
+        say("(the same --name and --conf).")
+        return 1
+    w = wait_writable(st, args.wait)
+    total = time.monotonic() - t0
+    say("PROMOTED: this node is the lead, epoch %d, Raft port %d (Keeper recovered in %.1f s, writes %s)"
+        % (st["epoch"], raft_port(st["epoch"]), t_keeper,
+           "accepted again %.1f s after the command started" % total if w is not None
+           else "NOT accepted yet after %d s, see `clickduet status`" % args.wait))
+    if backup:
+        say("Keeper data as it was before %s: %s" % ("this command" if args.resume else "the promote", backup))
+    n = stuck_fetches(st, tries=-1)     # the only other replica is gone: nothing in the queue can be fetched now
+    if n:
+        say("%d part(s) are recorded in Keeper but exist only on the old lead. They arrive when it rejoins with" % n)
+        say("its disk. With `rejoin --wipe` you must recover them separately from the old storage.")
+    say("The old lead still believes it leads. If it comes back, it accepts writes this node never sees until you")
+    say("run `clickduet rejoin` there; keep applications away from it until then.")
+    return 0 if w is not None else 1
+
+
+def resume_promotion(args, st):
+    """The decision to promote was made and its code is used up. What can have changed since is the old lead."""
+    if (not args.resume or args.plan or args.confirm or args.accept_data_loss or not valid_fence(args.peer_fenced)):
+        die("the promotion of this node to epoch %d did not finish. Nothing was changed now. %s" % (st["epoch"], RESUME), 1)
+    say("Operator reported the old writer fenced under %s. Continuing the promotion to epoch %d."
+        % (args.peer_fenced, st["epoch"]))
+    t0 = time.monotonic()
+    ensure_network(st)
+    start_server(st)        # the peer is asked through it
+    peer_outage(st, 3)
+    name, backup = st["name"] + "-keeper", None
+    recovered = (container_state(st, name)[0] == "running"
+                 and wait_for(lambda: keeper_members(st) == {st["node"]: "participant"}, args.wait, 0.2))
+    if recovered:
+        say("Keeper is already the only voter.")
+    else:
+        keeper_id = stop_container(st["runtime"], name, 30, remove=False)
+        backup = backup_keeper(st, "before-resume-e%d" % st["epoch"], offline=not keeper_id, source_id=keeper_id,
+                               required=True)
+        peer_outage(st, 1)
+        if keeper_id:
+            remove_stopped(st, keeper_id)
+    st["recovering"] = True
+    save_state(st)
+    return finish_promotion(args, st, backup, t0, recovered)
+
+
 def cmd_promote(args):
     st = load_state(args)
+    if unfinished_promotion(st):
+        return resume_promotion(args, st)
+    if args.resume:
+        die("this node has no unfinished promotion to resume. Its state says %s, epoch %d." % (st["role"], st["epoch"]), 1)
     if st["role"] == "lead":
         if args.plan or args.confirm or args.accept_data_loss or args.peer_fenced:
             die("already a lead. Check both servers before retrying recovery.", 1)
@@ -1866,7 +1964,7 @@ def cmd_promote(args):
     peer_outage(st, 1)
     if recovery_view(load_state(args)) != view:
         die("the server, Keeper or replication position changed. Inspect both nodes and re-plan.", 1)
-    t0 = time.time()
+    t0 = time.monotonic()
     name = st["name"] + "-keeper"
     keeper_id = view["keeper"][0]
     stop_for_recovery(st, name, 30, expected_id=keeper_id)
@@ -1879,38 +1977,17 @@ def cmd_promote(args):
     remove_stopped(st, keeper_id)
     old_epoch = st["epoch"]
     st["role"], st["epoch"] = "lead", old_epoch + 1
-    write_configs(st, keeper_alone=True)
-    launch_keeper(st, recover=True)
-    if not wait_for(lambda: keeper_members(st) == {st["node"]: "participant"}, args.wait, 0.2):
-        say("Keeper did not finish the recovery within %d s. Its data before the attempt is in %s." % (args.wait, backup))
-        say("See `%s logs %s`. This node's state now says lead, epoch %d." % (st["runtime"], name, st["epoch"]))
-        return 1
-    t_keeper = time.time() - t0
-    # Again without the flag, already listing the other node as the
-    # learner it will be after `rejoin`. Keeper adds it to the cluster when it first shows up.
-    remove(st, name, 30)
-    write_configs(st)
-    launch_keeper(st)
-    if not wait_for(lambda: keeper_serving(st), args.wait, 0.2):
-        say("Keeper did not come back after the recovery; see `%s logs %s`" % (st["runtime"], name))
-        return 1
-    w = wait_writable(st, args.wait)
-    total = time.time() - t0
-    say("PROMOTED: this node is the lead, epoch %d, Raft port %d (Keeper recovered in %.1f s, writes %s)"
-        % (st["epoch"], raft_port(st["epoch"]), t_keeper,
-           "accepted again %.1f s after the command started" % total if w is not None
-           else "NOT accepted yet after %d s, see `clickduet status`" % args.wait))
-    say("Keeper data as it was before the promote: %s" % backup)
-    n = stuck_fetches(st, tries=-1)     # the only other replica is gone: nothing in the queue can be fetched now
-    if n:
-        say("%d part(s) are recorded in Keeper but exist only on the old lead. They arrive when it rejoins with" % n)
-        say("its disk. With `rejoin --wipe` you must recover them separately from the old storage.")
-    say("The old lead still believes it leads. If it comes back, it accepts writes this node never sees until you")
-    say("run `clickduet rejoin` there; keep applications away from it until then.")
-    return 0 if w is not None else 1
+    st["recovering"] = True         # until the normal Keeper is started; `promote --resume` starts from this
+    return finish_promotion(args, st, backup, t0)
 
 
 # ---------------------------------------------------------------- rejoin, salvage
+
+# The prefixes the server gives the parts it puts aside during a `rejoin`: "ignored" when Keeper does not list the
+# part for this replica, "clone" when Keeper gave the replica up as lost after a long absence and it starts over
+# from the peer's parts. A part without a prefix was detached by an administrator (ALTER TABLE ... DETACH).
+SET_ASIDE = ("ignored", "clone")
+
 
 def detached(st):
     q = ("SELECT database, table, name, reason, bytes_on_disk FROM system.detached_parts "
@@ -1999,7 +2076,7 @@ def cmd_rejoin(args):
         say("this node's state says it follows the peer at epoch %d, but its Keeper is not a member of the"
             % st["epoch"])
         say("lead's Keeper: joining again")
-    t0 = time.time()
+    t0 = time.monotonic()
     was = "%s, epoch %d" % (st["role"], st["epoch"])
     # The replica paths, while the server still runs: --wipe needs them to deregister this replica.
     zk_paths = []
@@ -2026,13 +2103,14 @@ def cmd_rejoin(args):
         remove_stopped(st, keeper_id)
     aside = empty_store(st, "keeper_data")
     st["role"], st["epoch"] = "follow", peer["epoch"]
+    st.pop("recovering", None)
     write_configs(st, rejoining=True)
     start(keeper_cmd(st), "the Keeper container")
     # This Keeper cannot ask to be let in: the lead's Keeper offers it its place, and the longer the lead's
     # Keeper has been running without this node, the further apart its offers are (KEEPER_OFFERS).
-    t_join, told = time.time(), False
+    t_join, told = time.monotonic(), False
     while (keeper_members(st) or {}).get(st["node"]) != "learner":
-        waited = time.time() - t_join
+        waited = time.monotonic() - t_join
         if waited >= args.wait:
             say("Keeper on this node was not taken in by the lead's Keeper within %d s." % args.wait)
             say(KEEPER_OFFERS)
@@ -2045,7 +2123,7 @@ def cmd_rejoin(args):
             say("  " + KEEPER_OFFERS)
             told = True
         time.sleep(0.3)
-    t_keeper = time.time() - t0
+    t_keeper = time.monotonic() - t0
     forced = False
     status, _ = container_state(st, st["name"])
     if status is None:
@@ -2093,7 +2171,7 @@ def cmd_rejoin(args):
     say("REJOINED: this node (was %s) now follows n%d at epoch %d; Keeper is a learner on Raft port %d"
         % (was, peer["node"], st["epoch"], raft_port(st["epoch"])))
     say("  Keeper joined after %.1f s. Replicas active and queues empty after %.1f s%s%s"
-        % (t_keeper, time.time() - t0,
+        % (t_keeper, time.monotonic() - t0,
            "; %d table(s) created from the peer's definitions" % seeded if seeded else "",
            "; started with force_restore_data" if forced else ""))
     if backup:
@@ -2101,28 +2179,30 @@ def cmd_rejoin(args):
     if aside:
         say("  Keeper directory moved aside: %s" % aside)
     try:
-        d = detached(st)
+        d = [row for row in detached(st) if row[3] in SET_ASIDE]
     except SqlError:
         d = []
     if d:
-        say("  %d part(s) of this node were not known to the peer's Keeper and were set aside (not deleted)." % len(d))
+        say("  %d part(s) of this node are not in the peer's copy and were set aside (not deleted)." % len(d))
         say("  They hold rows the pair does not have, or rows it already has under another part name.")
         say("  `clickduet salvage` counts the rows in them that the tables do not have; `salvage --apply` inserts those.")
     return 0
 
 
-def detached_groups(st, databases):
-    """{(database, table): [(detached name, name without the prefix, rows-or-None, bytes, path)]}"""
+def detached_groups(st, databases, every=False):
+    """({(database, table): [(detached name, name without the prefix, bytes, path)]}, the same for the parts
+    left out: without `every`, those that `rejoin` did not set aside)."""
     q = ("SELECT database, table, name, reason, bytes_on_disk, path FROM system.detached_parts "
          "WHERE database NOT IN (%s) ORDER BY database, table, name" % ", ".join(qs(d) for d in SYSTEM_DBS))
-    groups = {}
+    groups, others = {}, {}
     for db, tbl, name, reason, size, path in sql(st, q):
         if databases and db not in databases:
             continue
         clean = name[len(reason) + 1:] if reason and name.startswith(reason + "_") else name
         clean = re.sub(r"_try\d+$", "", clean)
-        groups.setdefault((db, tbl), []).append((name, clean, size, path))
-    return groups
+        chosen = groups if every or reason in SET_ASIDE else others
+        chosen.setdefault((db, tbl), []).append((name, clean, size, path))
+    return groups, others
 
 
 def salvage_table(st, db, tbl, parts, apply):
@@ -2188,9 +2268,16 @@ def salvage_table(st, db, tbl, parts, apply):
 
 def cmd_salvage(args):
     st = load_state(args)
-    groups = detached_groups(st, args.database)
+    groups, others = detached_groups(st, args.database, args.include_detached)
+    for (db, tbl), parts in sorted(others.items()):
+        for name, _, size, _ in parts:
+            say("  %-28s %-38s %s B  skipped: not set aside by `rejoin`" % ("%s.%s" % (db, tbl), name, size))
+    if others:
+        say("%d detached part(s) were skipped: an administrator (ALTER TABLE ... DETACH) or the server put them aside"
+            % sum(len(parts) for parts in others.values()))
+        say("for another reason. If you want their rows back, `salvage --include-detached` reads them too.")
     if not groups:
-        say("no detached parts on this node")
+        say("no parts set aside by `rejoin` on this node" if others else "no detached parts on this node")
         return 0
     todo = failed = 0
     for (db, tbl), parts in sorted(groups.items()):
@@ -2215,10 +2302,11 @@ def cmd_salvage(args):
         say("  ALTER TABLE db.table DROP DETACHED PART 'name' SETTINGS allow_drop_detached = 1")
         return 0
     if todo:
-        say("`clickduet salvage --apply` inserts those %d row(s). Rows are compared whole: a row that is already" % todo)
+        say("`clickduet salvage%s --apply` inserts those %d row(s). Rows are compared whole: a row that is already"
+            % (" --include-detached" if args.include_detached else "", todo))
         say("in the table is not inserted again, and identical rows inside the parts count once.")
         return 1
-    say("Every row in the detached parts is already in its table.")
+    say("Every row in the detached parts%s is already in its table." % (" that were read" if others else ""))
     return 0
 
 
@@ -2602,6 +2690,8 @@ def main():
     node(p)
     p.add_argument("--accept-data-loss", action="store_true", help="required: what the lead did not ship is lost to the pair")
     promotion_options(p)
+    p.add_argument("--resume", action="store_true",
+                   help="continue a promotion that stopped half way, with --peer-fenced RECORD and no new plan")
     p.add_argument("--wait", type=int, default=120, help="seconds to wait for each step (default 120)")
     p.set_defaults(fn=cmd_promote)
 
@@ -2620,6 +2710,8 @@ def main():
     node(p)
     p.add_argument("--apply", action="store_true", help="insert the rows the tables do not have")
     p.add_argument("--database", action="append")
+    p.add_argument("--include-detached", action="store_true",
+                   help="also read parts detached for another reason, such as ALTER TABLE ... DETACH")
     p.set_defaults(fn=cmd_salvage)
 
     p = sub.add_parser("guard", help="exit 1 if this lead was superseded (for a unit's ExecStartPre)")
@@ -2660,7 +2752,11 @@ def main():
     p = sub.add_parser("secret", help="print a new random secret for --secret-file")
     p.set_defaults(fn=cmd_secret)
 
-    args = ap.parse_args()
+    args, extra = ap.parse_known_args()
+    if extra and args.cmd != "client":
+        ap.error("unrecognized arguments: " + " ".join(extra))
+    if args.cmd == "client":
+        args.rest = extra + args.rest       # argparse stops at an option in front (`client --query ...`)
     if args.cmd == "verify":
         if args.database and any(db not in args.database for db, _ in args.require_table):
             ap.error("--require-table must be inside the selected --database list")

@@ -1,5 +1,6 @@
 """Offline regression tests. No runtime or cluster is needed."""
 import argparse
+import io
 import json
 from pathlib import Path
 import os
@@ -494,6 +495,28 @@ class Shutdown(unittest.TestCase):
             self.assertEqual(p.returncode, 2)
             self.assertIn(b"--name", p.stderr)
 
+
+
+class ClientOptions(unittest.TestCase):
+    def test_client_options_reach_clickhouse_client_in_order(self):
+        for argv, name, rest in (
+            (["--query", "SELECT 1"], "clickduet", ["--query", "SELECT 1"]),
+            (["--name", "b", "-q", "SELECT 1", "--format", "JSON"], "b", ["-q", "SELECT 1", "--format", "JSON"]),
+            (["--multiquery"], "clickduet", ["--multiquery"]),
+            ([], "clickduet", []),
+        ):
+            seen = mock.Mock(return_value=0)
+            with self.subTest(argv=argv), mock.patch("sys.argv", ["clickduet", "client"] + argv), \
+                    mock.patch.dict(tool["main"].__globals__, cmd_client=seen):
+                self.assertEqual(tool["main"](), 0)
+                self.assertEqual((seen.call_args[0][0].name, seen.call_args[0][0].rest), (name, rest))
+
+    def test_other_commands_still_refuse_unknown_options(self):
+        with mock.patch("sys.argv", ["clickduet", "status", "--query", "x"]), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as exc:
+            tool["main"]()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("unrecognized arguments: --query", err.getvalue())
 
 
 class UnitSettings(unittest.TestCase):

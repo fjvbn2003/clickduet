@@ -56,6 +56,7 @@ Every run prints, before its results:
 | `dev-arm64-docker-default-init-retry.log` | s13 and s03 from a development run before clickduet set `initialization_retry_period`: the restarted follow needs 67203 ms to catch up | 10 ok, 0 failed |
 | `dev-arm64-docker-late-rejoin-default-tries.log` | A promote, then 150 s without the old lead, with Keeper's default `configuration_change_tries_count`: the promoted Keeper's log up to "was not accepted by Raft after 20 retries", and its cluster config afterwards (itself only). Three lines that named a directory of the development host or belonged to a mistake in the script were removed, and the stack trace was cut from the error line | no checks; a transcript |
 | `dev-arm64-docker-probe-newid.log` | An earlier form of the Keeper probe in which the promoted Keeper takes a new server id (4) and keeps the Raft port. It still exits 133 when the old voter returns | no checks; a transcript |
+| `dev-arm64-docker-s22-s10.log` | `test/scenarios.sh s22 s10` from 2026-12-25: a resumed promotion, and split brain with NULL rows and a detached partition | 47 ok, 0 failed, 399 s |
 
 The four `0.1.0-arm64` runs were made one after the other on 2026-12-14
 (UTC), on commit `cbc292a` with the code as it is in this repository. The
@@ -67,7 +68,7 @@ Run 1 has one check more than run 2: it removes the image before `load` in
 s19 and checks that it is gone. The CI runs do not set
 `CLICKDUET_TEST_OFFLINE` and have run 2's count.
 
-The `dev-` files are from 2026-12-10, with earlier code. They are kept for
+The other `dev-` files are from 2026-12-10, with earlier code. They are kept for
 the one fact each is quoted for.
 
 ## Adding a result

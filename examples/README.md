@@ -210,7 +210,8 @@ clickduet salvage
 
 `rejoin --yes` replaces Keeper state and can move parts to `detached/`.
 Preserve a copy of detached parts. Inspect the missing rows and duplicates
-against client records. `salvage --apply` inserts entire rows. Review
+against client records. `salvage --apply` inserts entire rows. Partitions
+you detached yourself are listed as skipped. Review
 mutations and deletes first. Run `clickduet verify --wait 60` and check both
 roles before allowing writes. Regenerate both Quadlets after role changes.
 

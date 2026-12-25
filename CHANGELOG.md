@@ -7,6 +7,37 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- `verify` no longer reports `IDENTICAL` when the rows that differ hold a
+  NULL. The content hash skipped every row with a NULL in any column, so in
+  a split brain only the row count was compared. A partition with nothing
+  but such rows was called different even when equal. MATERIALIZED columns are
+  now part of the hash too. If you relied on an `IDENTICAL` with "the same
+  rows in differently merged parts" for a table with Nullable or
+  MATERIALIZED columns, run `verify` again. The output format is unchanged.
+  A MATERIALIZED column added later with a changing expression such as
+  `now()` can now be reported as different, as such a DEFAULT already was.
+
+- `promote` and `rejoin` measure their waits with the monotonic clock. A
+  clock step after an outage used to end the wait for Keeper at once.
+
+- Added `promote --resume --peer-fenced RECORD`. It finishes a promotion
+  that stopped after the new role was saved, for example because Keeper
+  needed longer than `--wait`. Before, `promote` said "already the lead" and
+  `up` stopped the working Keeper. `up` now refuses there and changes
+  nothing. A node already in this state can be resumed after replacing the
+  program. See the
+  [recovery guide](docs/recovery.md#a-promotion-that-stopped-half-way).
+
+- **Changed**. `salvage` reads only the parts that `rejoin` set aside
+  (`ignored_`, and `clone_` after a long absence). It lists other detached
+  parts as skipped. Before, `salvage --apply` inserted partitions that an
+  administrator had taken out with `ALTER TABLE ... DETACH`. Use
+  `--include-detached` for the old behaviour. `rejoin` no longer counts
+  those parts either.
+
+- `client --query "SELECT 1"` works. An option in front was refused as an
+  unrecognized argument.
+
 - Check both local Podman networks for container DNS before starting
   scenarios and Quadlet tests. Documented the [manual preflight](docs/operations.md#podman-network-check)
   for operators.

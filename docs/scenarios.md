@@ -254,6 +254,13 @@ pair already had.
 Same in both runs (the logs have the same lines). The second column is the case that needs the row
 comparison: attaching the merged part would have added 50 duplicates.
 
+Added later, in the same scenario: a table where each side holds one row
+with a NULL that the other lacks, and a partition taken out with
+`ALTER TABLE ... DETACH PARTITION` before the split. `verify` must say
+"same count, different content" for the first on both nodes. `salvage
+--apply` must bring back both rows with a NULL and leave the partition out,
+and `salvage --include-detached` must find its row.
+
 ### s11 the follow is away while the lead writes and merges
 
 The follow is killed; the lead takes 20 INSERTs of 50000 rows and merges them
@@ -314,6 +321,16 @@ for "1 outstanding connections" twice.
 | `guard` on the old lead, on the promoted node | exit 1, exit 0 | exit 1, exit 0 |
 | `up --strict-boot` on a lead whose peer is down | Keeper not started, exit 1 | the same |
 | `up --strict-boot --alone`: lead accepts an INSERT after the command | 1024 ms | 1032 ms |
+
+### s22 a promotion that stops half way is resumed
+
+The lead is killed and `promote` runs with `--wait 0`, so its wait for
+Keeper fails after the new role is saved. `promote` must exit 1 and print the
+next command. `up` must refuse and leave Keeper running. Then both
+containers of this node are killed too, and `promote --resume` must bring it
+back at the same epoch with all rows. The old lead rejoins and `verify` says
+`IDENTICAL`. Results of this scenario and of the additions to s10:
+[`dev-arm64-docker-s22-s10.log`](../test/results/dev-arm64-docker-s22-s10.log).
 
 ### s16 `ON CLUSTER` while one node is down
 

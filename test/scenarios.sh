@@ -8,7 +8,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 # Check the whole selection before creating a sandbox or contacting the runtime.
-scenarios=(s01 s21 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s20 s16 s17 s19)
+scenarios=(s01 s21 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s22 s20 s16 s17 s19)
 [ "$#" -gt 0 ] || set -- "${scenarios[@]}"
 for requested in "$@"; do
   found=0
@@ -331,8 +331,15 @@ splitbrain() { # splitbrain merge|nomerge
   local how=$1 out rc det c dup
   fresh || return
   q a -q "insert into app.w select number + 1, 'pre' from numbers(50)"; synced 30
+  # extra.n: rows that differ but hold a NULL. extra.ev: a partition an administrator took out before the split.
+  q a -q "create database extra on cluster duet" >/dev/null &&
+    q a -q "create table extra.n on cluster duet (id UInt64, note Nullable(String)) engine = ReplicatedMergeTree order by id" >/dev/null &&
+    q a -q "create table extra.ev on cluster duet (day Date, id UInt64) engine = ReplicatedMergeTree partition by toYYYYMM(day) order by id" >/dev/null &&
+    q a -q "insert into extra.n values (1, 'both')" && q a -q "insert into extra.ev values ('2025-01-01', 1), ('2026-01-01', 2)" &&
+    synced 30 && q a -q "alter table extra.ev detach partition 202501" && waitq b "select count() from extra.ev" 1 30 >/dev/null ||
+    { bad "fixture: extra tables"; return 1; }
   linkcut
-  q a -q "insert into app.w select number + 1001, 'a' from numbers(50)"
+  q a -q "insert into app.w select number + 1001, 'a' from numbers(50)"; q a -q "insert into extra.n values (2, NULL)"
   [ "$how" = merge ] && q a -q "optimize table app.w final"
   waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
   out=$(Mb promote --accept-data-loss 2>&1); rc=$?
@@ -355,7 +362,7 @@ splitbrain() { # splitbrain merge|nomerge
   Ma up --alone --peer-fenced "fixture-$RIG" >/dev/null || { bad "isolated test fixture"; return 1; }
   waitq a "select 1" 1 60 >/dev/null || { bad "old server restart"; return 1; }
   $CT network disconnect ${RIG}-link ${RIG}-b-keeper >/dev/null 2>&1   # promote made a new Keeper container; on the rig that put it back on the link
-  q b -q "insert into app.w select number + 2001, 'b' from numbers(50)"
+  q b -q "insert into app.w select number + 2001, 'b' from numbers(50)"; q b -q "insert into extra.n values (3, NULL)"
   [ "$(q a -q "select count() from app.w where src = 'a'")/$(q b -q "select count() from app.w where src = 'b'")" = 50/50 ] && ok "the false fencing statement produced two leaders with 50 rows the other does not have" || bad "split brain writes"
   linkheal; sleep 15
   running ${RIG}-a-keeper && running ${RIG}-b-keeper && running ${RIG}-a && running ${RIG}-b && ok "15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)" || bad "a container stopped after the link came back"
@@ -371,6 +378,11 @@ sys.exit(0 if not r["healthy"] and "split_brain" in r["reasons"] else 1)'; then
   else bad "expected split_brain: $degraded (rc=$check_rc)"; fi
   Ma verify >/dev/null 2>&1; rc=$?; [ $rc != 0 ] && ok "verify does not call the two sides identical (exit $rc)" || bad "verify during split brain said identical"
   echo "  $(Ma verify 2>&1 | tail -2 | tr '\n' ' ' | cut -c1-200)"
+  local n
+  for n in a b; do
+    out=$(Mn $n verify --database extra 2>&1); rc=$?
+    [ $rc = 1 ] && echo "$out" | grep -q 'extra.n .*same count, different content' && ok "verify on $n: rows that hold a NULL and differ are different content" || bad "verify on $n with NULLs: exit $rc: $out"
+  done
   Mb rejoin --yes >/dev/null 2>&1; [ $? = 1 ] && ok "rejoin on the node with the higher epoch refuses" || bad "rejoin on the promoted node did not refuse"
   out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?; [ $rc = 0 ] && ok "rejoin on the old lead: exit 0" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; keeper_says b; return; }
   det=$(q a -q "select count() from system.detached_parts where database = 'app'")
@@ -379,7 +391,12 @@ sys.exit(0 if not r["healthy"] and "split_brain" in r["reasons"] else 1)'; then
   Ma verify --wait 60 >/dev/null 2>&1 && ok "verify says IDENTICAL after the rejoin" || bad "verify after rejoin"
   Ma salvage > "$WORK/salvage.out" 2>&1; rc=$?; grep ' row(s) in ' "$WORK/salvage.out" | sed 's/^ */  /'
   [ $rc = 1 ] && grep -q ' 50 of them are not in the table now' "$WORK/salvage.out" && ok "salvage counts 50 rows the pair does not have (exit 1, nothing changed)" || bad "salvage: exit $rc: $(tail -2 "$WORK/salvage.out" | tr '\n' ' ' | cut -c1-250)"
+  grep -q 'extra.ev .* 202501_0_0_0 .* skipped' "$WORK/salvage.out" && ok "salvage lists the partition detached by hand as skipped" || bad "salvage did not skip the detached partition: $(tr '\n' ' ' < "$WORK/salvage.out" | cut -c1-600)"
   Ma salvage --apply >/dev/null 2>&1; rc=$?; synced 60
+  [ "$(show 'select count() from extra.ev')/$(show 'select count(), countIf(note is null) from extra.n')" = "A=[1] B=[1]/A=[3/2] B=[3/2]" ] && ok "after salvage --apply the detached partition stayed out, both rows with a NULL are on both nodes" || bad "extra after salvage: $(show 'select * from extra.ev') $(show 'select * from extra.n')"
+  Ma salvage --include-detached > "$WORK/salvage.out" 2>&1; n=$?
+  # rejoin sets the empty part that DETACH left behind aside too, so there can be more than one
+  [ $n = 1 ] && grep -q 'extra.ev: 1 row(s) in [0-9]* detached part(s); 1 of them are not in the table now' "$WORK/salvage.out" && ok "salvage --include-detached reads it when asked" || bad "salvage --include-detached: exit $n: $(tail -3 "$WORK/salvage.out" | tr '\n' ' ' | cut -c1-300)"
   c=$(q b -q "select count() from app.w"); dup=$(q b -q "select count() - uniqExact(id) from app.w")
   echo "  after salvage --apply (exit $rc): rows by origin $(show "select src, count() from app.w group by src order by src")"
   [ "$c" = 150 ] && [ "$dup" = 0 ] && ok "salvage --apply brought the 50 rows back on both nodes: 150 rows, 0 duplicate ids" || bad "after salvage: $c rows, $dup duplicate ids"
@@ -478,6 +495,32 @@ s15() { echo "== s15 a superseded lead is started again; strict boot"
   [ $rc = 1 ] && echo "$out" | grep -q 'NOT started' && ok "default up on a lead whose peer does not answer leaves Keeper down (exit 1)" || bad "strict boot: exit $rc: $(echo "$out" | tail -2 | tr '\n' ' ')"
   if Mb up --alone >"$WORK/alone.out" 2>&1; then bad "unattested isolated start"; return 1; fi
   Mb up --alone --peer-fenced "test-$RIG" >/dev/null 2>&1 && t=$(accepts b 7000002 60) && ok "confirmed up --alone starts Keeper; the lead accepted an INSERT $t ms after the command returned" || bad "strict boot --alone"
+}
+
+s22() { echo "== s22 a promotion that stops half way is resumed"
+  local plan code out rc before
+  fresh || return
+  q a -q "insert into app.w select number + 1, 'pre' from numbers(50)"; synced 30
+  kill_node a; waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
+  stopped_a || { bad "A is not stopped"; return 1; }
+  plan=$(Mb promote --plan) || { bad "plan"; return 1; }
+  code=$(echo "$plan" | sed -n 's/^Confirmation code: //p')
+  # --wait 0 looks once, right after Keeper was started: the wait fails with the new role already on disk
+  out=$(Mb promote --confirm "$code" --peer-fenced "test-$RIG" --accept-data-loss --wait 0 2>&1); rc=$?
+  [ $rc = 1 ] && [ "$(role_of b)/$(epoch_of b)" = lead/2 ] && echo "$out" | grep -q -- 'promote --resume --peer-fenced' && ok "a wait that ends too early: exit 1, state says lead at epoch 2, the next command is printed" || { bad "interrupted promote: exit $rc: $out"; return 1; }
+  before=$($CT inspect -f '{{.Id}}' "$RIG-b-keeper")
+  out=$(Mb up 2>&1); rc=$?
+  [ $rc = 1 ] && [ "$($CT inspect -f '{{.Id}}' "$RIG-b-keeper")" = "$before" ] && running "$RIG-b-keeper" && ok "up refuses and leaves the recovering Keeper running" || bad "up: exit $rc: $out"
+  if Mb promote --resume >/dev/null 2>&1; then bad "resumed without a fence record"; return 1; fi
+  kill_node b || { bad "cannot stop B"; return 1; }
+  out=$(Mb promote --resume --peer-fenced "test-$RIG" 2>&1); rc=$?
+  [ $rc = 0 ] && ok "promote --resume after both containers were killed: exit 0" || { bad "resume: exit $rc: $(echo "$out" | tail -4 | tr '\n' ' ')"; return 1; }
+  qf b -q "insert into app.w values (2001, 'b')" && [ "$(q b -q 'select count() from app.w')/$(epoch_of b)" = 51/2 ] && ok "the node takes writes at epoch 2 and has all 50 rows from before" || bad "rows or epoch after resume"
+  out=$(Mb promote --resume --peer-fenced "test-$RIG" 2>&1); rc=$?
+  [ $rc = 1 ] && echo "$out" | grep -q 'no unfinished promotion' && ok "a second --resume has nothing to do (exit 1)" || bad "second resume: exit $rc: $out"
+  out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  [ $rc = 0 ] && ok "rejoin on the old lead: exit 0" || { bad "rejoin: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"; return 1; }
+  check "verify says IDENTICAL" Ma verify --wait 60
 }
 
 s20() { echo "== s20 the old lead returns long after the promote"

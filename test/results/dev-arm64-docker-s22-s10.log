@@ -1,0 +1,77 @@
+# clickduet scenarios
+# started:  2026-12-25T01:56:34Z
+# tool:     clickduet 0.1.0
+# runtime:  docker, client 29.7.2, server 29.7.2
+# host:     Darwin 25.5.0 arm64, macOS 26.5.2; bash 3.2.57(1)-release; python 3.9.6
+# engine:   Docker Desktop, kernel 7.0.12-linuxkit, aarch64, 10 CPUs, 8319504384 B
+# image:    docker.io/clickhouse/clickhouse-server:26.8
+#           id sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6, linux/arm64, 263468124 B
+#           digest clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6
+# server:   ClickHouse 26.8.61.11
+# other containers running on this engine when the run started: 4
+== s22 a promotion that stops half way is resumed
+  ok    a wait that ends too early: exit 1, state says lead at epoch 2, the next command is printed
+  ok    up refuses and leaves the recovering Keeper running
+  ok    promote --resume after both containers were killed: exit 0
+  ok    the node takes writes at epoch 2 and has all 50 rows from before
+  ok    a second --resume has nothing to do (exit 1)
+  ok    rejoin on the old lead: exit 0
+  ok    verify says IDENTICAL
+  -- s22 took 78 s
+== s10 split brain: block unconfirmed promotion, then simulate a false fencing statement on an isolated pair
+-- the old lead only inserts during the split
+  ok    loss acceptance alone cannot promote across a partition
+  ok    confirmed recovery after stopping both A processes
+  ok    the false fencing statement produced two leaders with 50 rows the other does not have
+  ok    15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)
+  ok    status on the old lead says BOTH NODES SAY LEAD (exit 1)
+  ok    status on the promoted node says the same
+  ok    check reports split_brain
+  ok    verify does not call the two sides identical (exit 1)
+    extra.n                          partition all: 2 rows here, 2 on the peer; same count, different content DIFFERENT: 2 of 4 tables 
+  ok    verify on a: rows that hold a NULL and differ are different content
+  ok    verify on b: rows that hold a NULL and differ are different content
+  ok    rejoin on the node with the higher epoch refuses
+  ok    rejoin on the old lead: exit 0
+  after the rejoin: rows by origin A=[b/50 pre/50] B=[b/50 pre/50]; the old lead set 1 part(s) aside
+  ok    the 50 rows written on the old lead during the split are in no table now (they are in detached parts)
+  ok    verify says IDENTICAL after the rejoin
+  app.w: 50 row(s) in 1 detached part(s); 50 of them are not in the table now
+  extra.ev: 0 row(s) in 1 detached part(s); 0 of them are not in the table now
+  extra.n: 1 row(s) in 1 detached part(s); 1 of them are not in the table now
+  ok    salvage counts 50 rows the pair does not have (exit 1, nothing changed)
+  ok    salvage lists the partition detached by hand as skipped
+  ok    after salvage --apply the detached partition stayed out, both rows with a NULL are on both nodes
+  ok    salvage --include-detached reads it when asked
+  after salvage --apply (exit 0): rows by origin A=[a/50 b/50 pre/50] B=[a/50 b/50 pre/50]
+  ok    salvage --apply brought the 50 rows back on both nodes: 150 rows, 0 duplicate ids
+  ok    verify says IDENTICAL
+-- the old lead also merges its parts during the split (OPTIMIZE FINAL): its new rows end up in one part with rows the pair already has
+  ok    loss acceptance alone cannot promote across a partition
+  ok    confirmed recovery after stopping both A processes
+  ok    the false fencing statement produced two leaders with 50 rows the other does not have
+  ok    15 s after the link came back all four containers still run (the Keepers use different Raft ports and never talk)
+  ok    status on the old lead says BOTH NODES SAY LEAD (exit 1)
+  ok    status on the promoted node says the same
+  ok    check reports split_brain
+  ok    verify does not call the two sides identical (exit 1)
+    extra.n                          partition all: 2 rows here, 2 on the peer; same count, different content DIFFERENT: 2 of 4 tables 
+  ok    verify on a: rows that hold a NULL and differ are different content
+  ok    verify on b: rows that hold a NULL and differ are different content
+  ok    rejoin on the node with the higher epoch refuses
+  ok    rejoin on the old lead: exit 0
+  after the rejoin: rows by origin A=[b/50 pre/50] B=[b/50 pre/50]; the old lead set 2 part(s) aside
+  ok    the 50 rows written on the old lead during the split are in no table now (they are in detached parts)
+  ok    verify says IDENTICAL after the rejoin
+  app.w: 150 row(s) in 2 detached part(s); 50 of them are not in the table now
+  extra.ev: 0 row(s) in 1 detached part(s); 0 of them are not in the table now
+  extra.n: 1 row(s) in 1 detached part(s); 1 of them are not in the table now
+  ok    salvage counts 50 rows the pair does not have (exit 1, nothing changed)
+  ok    salvage lists the partition detached by hand as skipped
+  ok    after salvage --apply the detached partition stayed out, both rows with a NULL are on both nodes
+  ok    salvage --include-detached reads it when asked
+  after salvage --apply (exit 0): rows by origin A=[a/50 b/50 pre/50] B=[a/50 b/50 pre/50]
+  ok    salvage --apply brought the 50 rows back on both nodes: 150 rows, 0 duplicate ids
+  ok    verify says IDENTICAL
+  -- s10 took 308 s
+== 47 ok, 0 failed, 399 s wall time

@@ -179,7 +179,8 @@ To try a partition on a disposable pair, run
 | `verify [--database D] [--require-table D.T]` | Compare replicated tables. Exit 0 for a match, 1 for differences, 2 for an uncovered selection. [Require tables](docs/operations.md#verify-the-expected-tables). `--json`, `--wait N`. |
 | `promote --plan` | Review [the candidate and confirmation procedure](docs/recovery.md) after fencing the old lead. |
 | `rejoin [--wipe]` | Preview making this node follow the peer. Confirm with `--yes`. A rebuild with `--wipe` retains the previous server data and seeds replicated tables on fresh storage. |
-| `salvage` | Count the rows in the set-aside parts that the tables do not have. `--apply` inserts them. |
+| `promote --resume` | Finish a promotion that stopped half way. Needs `--peer-fenced RECORD`. See the [recovery guide](docs/recovery.md#a-promotion-that-stopped-half-way). |
+| `salvage` | Count the rows in the parts `rejoin` set aside that the tables do not have. `--apply` inserts them. Partitions detached by hand are listed and skipped unless you add `--include-detached`. |
 | `join` | On a follow: create the peer's replicated tables here. |
 | `guard` | Exit 1 if this lead was superseded. For a systemd unit's `ExecStartPre`. |
 | `bundle`, `load` | Carry the image and the program to an offline host in one checksummed file. |
@@ -294,7 +295,8 @@ Raw output: [test/results/](test/results/).
   and application isolation throughout a recovery.
 
 - `salvage` compares whole rows. Identical rows count once, and a row the
-  pair has changed since is inserted again in its old form.
+  pair has changed since is inserted again in its old form. The same goes
+  for rows deleted or dropped on the new lead in the meantime.
 - Budget a write outage for manual recovery. In a 100,000-row drill with
   a [supervisor handoff](docs/recovery.md#moving-from-quadlet-to-manual-recovery),
   it took about 129 seconds from stopping the lead to completing promotion.

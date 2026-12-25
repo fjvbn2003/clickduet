@@ -134,7 +134,7 @@ The CLI locks local lifecycle operations by OS account and container name. Indep
 
 1. Confirm who serves writes. Compare both epochs and inspect Keeper membership. Stop application writes and isolate any stale voter before rejoining it. Preserve the server and Keeper volumes, configuration and detached parts.
 2. For an unreachable lead, investigate both servers through an independent channel. On the follow, review `promote --plan` and the [approval procedure](recovery.md). It cannot tell how much the old lead acknowledged. Fence the old host before accepting data loss.
-3. After reviewing `rejoin` and confirming with `rejoin --yes` on the returning host, inspect `salvage` before considering `--apply`. Inspection uses a scratch table. Only insert-only workloads with the right duplicate semantics are suitable. Review mutations, deletes, legitimate duplicate rows and schema changes manually.
+3. After reviewing `rejoin` and confirming with `rejoin --yes` on the returning host, inspect `salvage` before considering `--apply`. Inspection uses a scratch table and reads only the parts `rejoin` set aside. Partitions you detached yourself are listed as skipped. Only insert-only workloads with the right duplicate semantics are suitable. Review mutations, deletes, legitimate duplicate rows and schema changes manually.
 4. Confirm the same epoch, drained queues and matching replicated tables. Repeat from both nodes.
 
 ```sh

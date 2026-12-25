@@ -209,6 +209,22 @@ class Rejoin(unittest.TestCase):
         self.assertEqual(self.cmd(self.args), 1)
         self.assertNotIn("REJOINED", self.out.getvalue())
 
+    def test_a_wall_clock_step_does_not_end_the_wait_for_keeper(self):
+        member = {1: "learner", 2: "participant"}
+        self.rejoin_running(keeper_members=mock.Mock(side_effect=[None, None, member, member]))
+        wall = iter(range(0, 3600 * 1000, 3600))
+        with mock.patch("time.time", lambda: next(wall)), mock.patch("time.sleep"):
+            self.assertEqual(self.cmd(self.args), 0)
+        self.assertIn("REJOINED", self.out.getvalue())
+
+    def test_only_parts_set_aside_by_the_rejoin_are_reported(self):
+        self.rejoin_running(detached=mock.Mock(return_value=[
+            ["shop", "ev", "202501_0_0_0", "", "300"],
+            ["shop", "ev", "ignored_202601_0_0_0", "ignored", "300"],
+        ]))
+        self.assertEqual(self.cmd(self.args), 0)
+        self.assertIn("  1 part(s) of this node", self.out.getvalue())
+
     def test_queues_require_matching_nonempty_replicas_on_both_hosts(self):
         check = TOOL["queues_empty"]
         one = ["app", "events", "/app/events", "n1", "0", "0", "0", "2", "2"]
@@ -233,6 +249,62 @@ class Rejoin(unittest.TestCase):
                 row[index] = value
                 check.__globals__["peer_sql"].return_value = [row]
                 self.assertFalse(check(self.st))
+
+
+class Salvage(unittest.TestCase):
+    """Rows of a partition an administrator detached must not return unasked."""
+
+    def setUp(self):
+        self.rows = [
+            ["shop", "ev", "202501_0_0_0", "", "300", "/d/202501_0_0_0/"],
+            ["shop", "ev", "ignored_202601_3_3_0", "ignored", "301", "/d/ignored_202601_3_3_0/"],
+            ["shop", "ev", "clone_202602_4_4_0_try1", "clone", "302", "/d/clone_202602_4_4_0_try1/"],
+            ["shop", "old", "broken-on-start_all_1_1_0", "broken-on-start", "303", "/d/broken/"],
+        ]
+        self.table = mock.Mock(return_value=(2, 1, 1, None))
+        self.args = argparse.Namespace(apply=True, database=None, include_detached=False)
+        patch = mock.patch.dict(TOOL["cmd_salvage"].__globals__, load_state=lambda _args: {},
+                                sql=mock.Mock(side_effect=lambda *a, **k: self.rows), salvage_table=self.table)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def salvage(self, **changes):
+        for key, value in changes.items():
+            setattr(self.args, key, value)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = TOOL["cmd_salvage"](self.args)
+        read = {call[0][1:3]: [part[1] for part in call[0][3]] for call in self.table.call_args_list}
+        self.table.reset_mock()
+        return rc, read, out.getvalue()
+
+    def test_default_reads_only_what_rejoin_set_aside(self):
+        rc, read, out = self.salvage()
+        self.assertEqual((rc, read), (0, {("shop", "ev"): ["202601_3_3_0", "202602_4_4_0"]}))
+        for name in ("202501_0_0_0", "broken-on-start_all_1_1_0"):
+            line, = (row for row in out.splitlines() if " %s " % name in row)
+            self.assertIn("skipped", line)
+        self.assertIn("2 detached part(s) were skipped", out)
+        self.assertIn("--include-detached", out)
+
+    def test_an_explicit_option_reads_every_detached_part(self):
+        rc, read, out = self.salvage(include_detached=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(read, {("shop", "ev"): ["202501_0_0_0", "202601_3_3_0", "202602_4_4_0"],
+                                ("shop", "old"): ["all_1_1_0"]})
+        self.assertNotIn("skipped", out)
+        rc, _, out = self.salvage(apply=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("salvage --include-detached --apply", out)
+
+    def test_only_skipped_parts_is_not_an_error_and_changes_nothing(self):
+        self.rows = self.rows[:1]
+        rc, read, out = self.salvage()
+        self.assertEqual((rc, read), (0, {}))
+        self.assertIn("no parts set aside by `rejoin`", out)
+        self.rows = []
+        self.assertIn("no detached parts on this node", self.salvage()[2])
+
 
 
 if __name__ == "__main__":

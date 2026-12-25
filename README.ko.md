@@ -172,7 +172,8 @@ epoch가 다르면 쓰기 요청을 차단하고 양쪽 서버를 확인합니�
 | `verify [--database D] [--require-table D.T]` | 복제 테이블을 비교합니다. 같은 경우 0, 차이 1, 비교 범위를 확인할 수 없으면 2. [필수 테이블 설정](docs/operations.ko.md#필수-테이블-검증). `--json`, `--wait N`. |
 | `promote --plan` | 기존 주 노드를 격리한 후 [승격 후보와 확인 절차](docs/recovery.ko.md)를 검토합니다. |
 | `rejoin [--wipe]` | 변경 계획을 확인합니다. `--yes`를 지정하면 이 노드가 상대를 따릅니다. `--wipe`는 기존 데이터를 보존하고 새 저장소에서 복제 테이블을 재구성합니다. |
-| `salvage` | 빼 둔 파트 안에서 테이블에 없는 행을 셉니다. `--apply` 는 그 행을 넣습니다. |
+| `promote --resume` | 중간에 멈춘 승격을 마저 끝냅니다. `--peer-fenced RECORD` 가 필요합니다. [복구 안내](docs/recovery.ko.md#중간에-멈춘-승격)를 보세요. |
+| `salvage` | `rejoin` 이 빼 둔 파트 안에서 테이블에 없는 행을 셉니다. `--apply` 는 그 행을 넣습니다. 사람이 직접 분리한 파티션은 목록에만 보이고 건너뜁니다. `--include-detached` 를 붙이면 함께 읽습니다. |
 | `join` | follow 에서 상대의 복제 테이블을 만듭니다. |
 | `guard` | 이 lead 가 밀려났으면 1 로 끝납니다. systemd 유닛의 `ExecStartPre` 용입니다. |
 | `bundle`, `load` | 이미지와 프로그램을 체크섬이 붙은 파일 하나로 오프라인 호스트에 옮깁니다. |
@@ -283,7 +284,8 @@ Code: 242. ... Table is in readonly mode: replica_path=/clickhouse/tables/1/app/
   확인합니다. 전원과 클라이언트 격리는 별도로 유지하세요.
 
 - `salvage` 는 행 전체를 비교합니다. 똑같은 행은 한 번으로 세고, 그사이 한 쌍이
-  바꾼 행은 옛 모습으로 다시 들어갑니다.
+  바꾼 행은 옛 모습으로 다시 들어갑니다. 그사이 새 lead 에서 지우거나 DROP 한
+  행도 마찬가지입니다.
 - 수동 복구 중 쓰기는 중단됩니다. 10만 행으로 진행한 [관리 방식 전환](docs/recovery.ko.md#quadlet에서-수동-복구로-전환)
   시험에서 주 노드 중지부터 승격 완료까지 약 129초가 걸렸습니다. 운영자의
   검토와 재가입, 검증 시간은 따로 확보하세요.

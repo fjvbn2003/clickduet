@@ -218,6 +218,21 @@ Use the [operator procedure](recovery.md) on the follow.
 
 The server is not restarted: it reconnects to the new Keeper by itself.
 
+From step 5 until the normal Keeper is started, `state.json` carries
+`"recovering": true`. A failed wait, a lost shell or a power cut in between
+leaves a node that says lead without a normal Keeper. `up` refuses there,
+because it would stop a Keeper that may have recovered, and
+`promote --resume --peer-fenced RECORD` goes on from step 5 or 6. The code
+is not needed again: the decision is made, and only the peer can have
+changed, so the peer is asked again. All waits use the monotonic clock. A
+step of the wall clock neither ends nor extends them (s22 covers the
+interrupted promotion).
+
+The mark goes as soon as the normal Keeper is started, not when it serves.
+From there the node is an ordinary lead, which `up --alone --peer-fenced
+RECORD` starts while the peer is away. A mark left behind by a lost shell
+would block `up` later, when the old lead already follows this node.
+
 Step 6 is what makes `rejoin` a one-node operation. Keeper adds a server from
 its config file to the cluster when that server shows up (p6); until then the
 missing learner costs nothing.
@@ -293,7 +308,9 @@ disks), with the peer leading:
 5. Start the server. It compares its parts with what the promoted Keeper
    lists for this replica. Parts Keeper does not know are moved to
    `detached/` with the prefix `ignored_`; missing ones are fetched from the
-   peer.
+   peer. If the node was away so long that Keeper had marked its replica as
+   lost, the server starts over from the peer's parts and moves its own extra
+   parts to `detached/` with the prefix `clone_`.
 6. Wait until the replication queues are empty. Report the detached parts.
 
 For step 5 the server config temporarily sets
@@ -330,10 +347,18 @@ difference against the real table (`EXCEPT DISTINCT`, whole rows).
 `salvage` prints the count; `salvage --apply` inserts those rows through a
 normal `INSERT`, so they replicate. The detached parts stay where they are.
 
+Only parts with the prefixes from step 5 of [rejoin](#rejoin), `ignored_` and
+`clone_`, are read. `system.detached_parts` also lists what an administrator
+took out with `ALTER TABLE ... DETACH` (no prefix) and parts the server put
+aside for another reason, such as `broken-on-start_`. Inserting those would
+undo a decision, so `salvage` lists them as skipped. `--include-detached`
+reads them too.
+
 Limits of that comparison: identical rows count once, so a row that
 legitimately appears twice in the detached parts comes back once; and a row
 the pair has since changed (an `ALTER UPDATE` or a newer version in a
 `ReplacingMergeTree`) no longer equals its old self and is inserted again.
+A row deleted or dropped on the new lead since the split comes back as well.
 Tables with projections or skip indexes were not measured.
 
 ## status and verify
@@ -363,8 +388,15 @@ For compatible tables, `verify` compares the name, row count and
 `hash_of_all_files` of active parts per partition. Replicas that are in
 sync have the same parts, so no row is read. When the part sets differ (one
 side has merged further, or a fetch is pending) it falls back to
-`count()` and `sum(cityHash64(*))` per partition. Exit 0 identical, 1
-different, 2 cannot compare.
+`count()` and `sum(cityHash64(tuple(*)))` per partition, with MATERIALIZED
+columns included. The tuple matters: `cityHash64(*)` is NULL for a row with
+any NULL in it, and `sum()` skips that row. Exit 0 identical, 1 different, 2
+cannot compare.
+
+A column added by `ALTER` with a changing DEFAULT or MATERIALIZED expression,
+such as `now()`, is computed at every read of the older parts. If the part
+sets differ as well, such a partition is reported as different although the
+stored rows are equal.
 
 ## Limits
 

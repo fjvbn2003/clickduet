@@ -67,6 +67,27 @@ class Coverage(unittest.TestCase):
                     self.assertRaises(SqlError):
                 content({}, "shop", "orders", "p", "local")
 
+    def test_row_hash_covers_null_and_materialized_values_on_both_nodes(self):
+        # cityHash64(*) is NULL for a row with any NULL, and sum() skips it: different rows compared equal.
+        content = tool["content"]
+        for where, reader in (("local", self.sql), ("peer", self.peer)):
+            reader.reset_mock()
+            reader.side_effect = None
+            reader.return_value = [["2", "7"]]
+            with self.subTest(where=where):
+                self.assertEqual(content({}, "shop", "orders", "all", where), (2, "7"))
+                query = reader.call_args[0][1]
+                self.assertIn("sum(cityHash64(tuple(*)))", query)
+                self.assertNotIn("cityHash64(*)", query)
+                self.assertEqual(reader.call_args[1]["extra"], ("--asterisk_include_materialized_columns", "1"))
+
+    def test_peer_query_passes_client_settings(self):
+        ask = tool["peer_sql"]
+        run = mock.Mock(return_value=[])
+        with mock.patch.dict(ask.__globals__, sql=run):
+            ask({}, "SELECT 1 FROM clusterAllReplicas('{peer}', system.one)", extra=("--x", "1"))
+        self.assertEqual(run.call_args[1]["extra"], ("--x", "1"))
+
     def test_an_existing_empty_replicated_table_is_valid(self):
         self.b["columns"].reverse()
         result = compare({}, {"shop"})
