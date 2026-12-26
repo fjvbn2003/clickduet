@@ -74,6 +74,49 @@ jobs:
       - name: Compare Keeper voting configurations
         run: make compare
 
+  # The files of examples/routing/ with the versions Ubuntu 24.04 packages. A part
+  # that skips itself ends with status 77, so a missing program fails the step.
+  # Only the start of the systemd unit may be skipped, and the log then says so.
+  routing:
+    name: routing (${{ matrix.runtime }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    env:
+      CLICKDUET_RUNTIME: ${{ matrix.runtime }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install HAProxy
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends haproxy
+      - name: Versions and image
+        run: |
+          python3 --version
+          "$CLICKDUET_RUNTIME" --version
+          haproxy -v
+          systemctl --version | sed -n 1p
+          grep -m1 -c avx2 /proc/cpuinfo
+          "$CLICKDUET_RUNTIME" pull docker.io/clickhouse/clickhouse-server:26.8
+      - name: HAProxy between a client and two nodes
+        run: test/routing.sh haproxy
+      # No node is involved, so once is enough. It runs even if the step above failed.
+      # The runner user has no session of its own. Lingering starts one.
+      # The variable is set for this step only, because Podman keeps its state under it.
+      - name: systemd user unit
+        if: ${{ !cancelled() && matrix.runtime == 'docker' }}
+        run: |
+          sudo loginctl enable-linger "$(id -un)" || echo "no lingering here"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          for _ in $(seq 30); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 1; done
+          test/routing.sh systemd
+
   quadlet:
     name: Quadlet handoff and restart
     runs-on: ubuntu-24.04

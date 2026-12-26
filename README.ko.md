@@ -158,6 +158,9 @@ bin/clickduet check --prometheus --max-lag-seconds 59
 정상은 종료 코드 0, 이상 감지는 1입니다. 위 기준값은 예시입니다.
 epoch가 다르면 쓰기 요청을 차단하고 양쪽 서버를 확인합니다. 복구 방법을 정하기 전에 Keeper 데이터와 분리된 파트를 보존합니다.
 
+요청을 알맞은 노드로 보내려면 두 서버에서 `clickduet serve`를 실행하세요. HAProxy 같은 로드
+밸런서의 HTTP 상태 검사에 답합니다. [라우팅 안내](docs/routing.ko.md)
+
 [운영 가이드](docs/operations.ko.md)에서 지표와 복구 순서를 확인하거나
 [Duet Lab](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md)에서
 `./duet-lab run clickhouse --report replay.html`로 임시 노드 두 대의 통신 단절을 재현할 수 있습니다.
@@ -168,6 +171,7 @@ epoch가 다르면 쓰기 요청을 차단하고 양쪽 서버를 확인합니�
 |---|---|
 | `up` | 이 노드(서버와 Keeper)를 띄우고 한 쌍에 합류합니다. 그사이 상대가 승격되었으면 lead 는 Keeper 를 띄우지 않습니다. |
 | `check [--json] [--max-lag-seconds N]` | 읽기 전용 복제 상태 점검. `--prometheus` 출력도 지원합니다. |
+| `serve [--listen HOST:PORT]` | 로드 밸런서용 HTTP 상태 검사 `/lead`, `/write`, `/read`, `/read-stale`에 답합니다. 읽기만 합니다. [라우팅 안내](docs/routing.ko.md). |
 | `status` | 역할, epoch, Keeper 구성원, 읽기 전용 테이블, 복제 큐, 그리고 쿼럼 INSERT 한 건의 왕복 시간. 정상이면 0, 아니면 1 로 끝납니다. |
 | `verify [--database D] [--require-table D.T]` | 복제 테이블을 비교합니다. 같은 경우 0, 차이 1, 비교 범위를 확인할 수 없으면 2. [필수 테이블 설정](docs/operations.ko.md#필수-테이블-검증). `--json`, `--wait N`. |
 | `promote --plan` | 기존 주 노드를 격리한 후 [승격 후보와 확인 절차](docs/recovery.ko.md)를 검토합니다. |
@@ -314,6 +318,7 @@ SELinux 강제 모드와 루트리스 Podman 5.8.2를 사용했습니다. 호스
 ## 문서
 
 - [examples/README.md](examples/README.md): 서버 두 대에서 쓰는 순서.
+- [docs/routing.ko.md](docs/routing.ko.md): 로드 밸런서로 요청을 알맞은 노드에 보내는 방법.
 - [docs/design.md](docs/design.md): 투표자 한 대와 learner 한 대를 고른 근거,
   탐침 결과, `promote`, `rejoin`, `salvage` 의 동작, 한계.
 - [docs/scenarios.md](docs/scenarios.md): 모든 시나리오와 수치.

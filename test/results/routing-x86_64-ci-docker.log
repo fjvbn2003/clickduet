@@ -1,0 +1,336 @@
+GitHub Actions run 51867730072, job routing (docker), ubuntu-24.04 x86_64, commit 28d7185. Timestamps of the runner removed.
+
+== the examples and the documentation show the same text
+...........
+----------------------------------------------------------------------
+Ran 11 tests in 0.010s
+
+OK
+Test run cd-71b753672cc8779c266b06b1
+# clickduet routing
+# started:  2026-12-26T00:00:42Z
+# tool:     clickduet 0.1.0
+# runtime:  docker, client 28.0.4, server 28.0.4
+# host:     Linux 7.0.0-1020-azure x86_64; bash 5.2.21(1)-release; python 3.12.3
+# engine:   Ubuntu 24.04.5 LTS, kernel 7.0.0-1020-azure, x86_64, 4 CPUs, 16760320000 B
+# image:    docker.io/clickhouse/clickhouse-server:26.8
+#           id sha256:a0a61881e5332aba41a6901453f2be30db73ed8b6c63512bc724551fb88197b8, linux/amd64, 906876786 B
+#           digest clickhouse/clickhouse-server@sha256:3aaf0caa693307e5ca94343823afd24d0f3f518eddf1b3ecf887c6283e396ea2
+# server:   ClickHouse 26.8.76.5
+# other containers running on this engine when the run started: 0
+== haproxy: the write and the read port through every state of a pair
+  | HAProxy version 2.8.30-0ubuntu0.24.04.2 2026/10/27 - https://haproxy.org/
+  ok    haproxy -c accepts the file as shipped
+  | Configuration file is valid
+  | replaced: bind 127.0.0.1:46691
+  | replaced: default-server check port 53443 inter 2s downinter 1s fall 2 rise 1 on-marked-down shutdown-sessions
+  | replaced: server clickhouse1 127.0.0.11:40227
+  | replaced: server clickhouse2 127.0.0.12:51129
+  | replaced: bind 127.0.0.1:51087
+  | replaced: default-server check port 53443 inter 2s downinter 1s fall 2 rise 1 on-marked-down shutdown-sessions
+  | replaced: server clickhouse1 127.0.0.11:40227
+  | replaced: server clickhouse2 127.0.0.12:51129
+  | replaced: default-server check port 53443 inter 2s downinter 1s fall 2 rise 1 on-marked-down shutdown-sessions
+  | replaced: server clickhouse1 127.0.0.11:40227
+  | replaced: server clickhouse2 127.0.0.12:51129
+  CPU time in 60 s, without serve: server A 1943 ms, server B 1941 ms
+  ok    /lead is 200 on a: a healthy pair, A leads (after 265 ms)
+  ok    /write is 200 on both: a healthy pair, A leads (after 2 ms)
+  ok    /read is 200 on both: a healthy pair, A leads (after 2 ms)
+  ok    /read-stale is 200 on both: a healthy pair, A leads (after 2 ms)
+  | /state on b: {"lag_seconds": 0, "nodes": {"local": {"age_seconds": 0.4, "epoch": 1, "role": "follow", "up": true}, "peer": {"age_seconds": 0.4, "epoch": 1, "role": "lead", "up": true}}, "read_only_tables": 0}
+  | lead: not_lead  write: yes  read: yes  read_stale: yes
+  CPU time in 60 s, with serve on both: server A 7646 ms, server B 7579 ms
+  ok    haproxy -c accepts the file with the addresses of this test
+  ok    HAProxy: started, new inserts go to A (after 353 ms)
+  ok    HAProxy: started, new reads go to either node (after 0 ms)
+  -- tables are created and dropped all the time
+  ok    /lead on a stays 200 while 40 tables are created and dropped (30 s, longest time away from 200: 0 ms)
+  ok    /read on b stays 200 while 40 tables are created and dropped (30 s, longest time away from 200: 0 ms)
+  -- the client of a probe on the lead A is killed, 5 times
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    serve lost a probe of A
+  ok    /lead on a stays 200 apart from the repeated probe (23 s, longest time away from 200: 182 ms)
+  probes in system.query_log of A: 0
+  -- the server of the follow B is stopped
+  ok    /lead is 200 on a: B is stopped (after 2 ms)
+  ok    /write is 200 on a: B is stopped (after 2 ms)
+  ok    /read is 200 on a: B is stopped (after 2 ms)
+  ok    /read-stale is 200 on a: B is stopped (after 2 ms)
+  ok    HAProxy: new reads go to A (after 3053 ms)
+  ok    /lead is 200 on a: B is back (after 3 ms)
+  ok    /write is 200 on both: B is back (after 2143 ms)
+  ok    /read is 200 on both: B is back (after 2 ms)
+  ok    /read-stale is 200 on both: B is back (after 3 ms)
+  ok    /lead on a stays 200 through the stop of B (12 s, longest time away from 200: 0 ms)
+  -- the server process of the follow B hangs
+  ok    /lead is 200 on a: B hangs (after 2 ms)
+  ok    /write is 200 on a: B hangs (after 4115 ms)
+  ok    /read is 200 on a: B hangs (after 2 ms)
+  ok    /read-stale is 200 on a: B hangs (after 2 ms)
+  ok    clients in the containers after 15 s: 1 in A, 0 in B
+  ok    /lead is 200 on a: B continues (after 4 ms)
+  ok    /write is 200 on both: B continues (after 942 ms)
+  ok    /read is 200 on both: B continues (after 3 ms)
+  ok    /read-stale is 200 on both: B continues (after 3 ms)
+  ok    /lead on a stays 200 through the hang of B (20 s, longest time away from 200: 0 ms)
+  -- both containers of the lead A are frozen
+  ok    /lead is 200 on none: A is frozen, B has nobody to ask (after 2654 ms)
+  ok    /write is 200 on none: A is frozen, B has nobody to ask (after 2 ms)
+  ok    /read is 200 on none: A is frozen, B has nobody to ask (after 2 ms)
+  ok    /read-stale is 200 on b: A is frozen, B has nobody to ask (after 2 ms)
+  | /state on b: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 1.9, "epoch": 1, "role": "follow", "up": true}, "peer": {"age_seconds": 3.4, "epoch": 1, "role": "lead", "up": true}}, "read_only_tables": 0}
+  | lead: keeper_unavailable not_lead  write: keeper_unavailable  read: keeper_unavailable  read_stale: yes
+  ok    HAProxy: new inserts find no server (after 0 ms)
+  ok    HAProxy: new reads fall back to B (after 599 ms)
+  ok    HAProxy: the session that was open to A is closed (5994 ms after the event)
+  ok    ClickHouse's own /ping on b says 200 in this state
+  ok    ClickHouse's own /replicas_status on b says 200 in this state
+  | system.replicas on b (tables, read-only tables, largest absolute_delay): [2, 0, 31]
+  ok    /lead is 200 on a: A continues (after 721 ms)
+  ok    /write is 200 on both: A continues (after 2 ms)
+  ok    /read is 200 on both: A continues (after 2 ms)
+  ok    /read-stale is 200 on both: A continues (after 2 ms)
+  ok    HAProxy: new inserts go to A (after 0 ms)
+  ok    /read-stale on b stays 200 through the loss of the lead (14 s, longest time away from 200: 0 ms)
+  -- the lead A is killed, then B is promoted by hand
+  ok    /lead is 200 on none: A is killed (after 2 ms)
+  ok    /write is 200 on none: A is killed (after 971 ms)
+  ok    /read is 200 on none: A is killed (after 2 ms)
+  ok    /read-stale is 200 on b: A is killed (after 1 ms)
+  ok    HAProxy: new inserts find no server (after 3054 ms)
+  ok    HAProxy: new reads fall back to B (after 0 ms)
+  | /state on b: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 1.7, "epoch": 1, "role": "follow", "up": true}, "peer": {"age_seconds": 14.4, "epoch": null, "role": null, "up": false}}, "read_only_tables": 2}
+  | lead: keeper_unavailable not_lead tables_read_only  write: keeper_unavailable tables_read_only  read: keeper_unavailable tables_read_only  read_stale: yes
+  ok    ClickHouse's own /ping on b says 200 in this state
+  ok    ClickHouse's own /replicas_status on b says 200 in this state
+  | system.replicas on b (tables, read-only tables, largest absolute_delay): [2, 2, 14]
+  plan and promote took 27402 ms
+  ok    /lead is 200 on b: B is promoted (after 104 ms)
+  ok    /write is 200 on b: B is promoted (after 2 ms)
+  ok    /read is 200 on b: B is promoted (after 2 ms)
+  ok    /read-stale is 200 on b: B is promoted (after 2 ms)
+  ok    HAProxy: new inserts go to B (after 0 ms)
+  ok    HAProxy: kill and promote, counted from the kill: last write accepted by a at +86 ms, first by b at +42150 ms, gap 42064 ms; new connections in between: closed 1914 times, timeout 1 times
+  ok    /read-stale on b stays 200 through kill and promote (45 s, longest time away from 200: 0 ms)
+  -- the superseded lead A comes back. up refuses to start its Keeper, its server answers
+  ok    up exits 1 and the server of A runs
+  | /state on a: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 1.6, "epoch": 1, "role": "lead", "up": true}, "peer": {"age_seconds": 1.8, "epoch": 2, "role": "lead", "up": true}}, "read_only_tables": 2}
+  | lead: keeper_unavailable superseded tables_read_only  write: keeper_unavailable superseded tables_read_only  read: keeper_unavailable superseded tables_read_only  read_stale: superseded
+  ok    ClickHouse's own /ping on a says 200 in this state
+  ok    ClickHouse's own /replicas_status on a says 200 in this state
+  | system.replicas on a (tables, read-only tables, largest absolute_delay): [2, 2, 1798243567]
+  ok    /lead on a is never 200 while A is superseded (12 s, 200 for 0 ms)
+  ok    /write on a is never 200 while A is superseded (12 s, 200 for 0 ms)
+  ok    /read on a is never 200 while A is superseded (12 s, 200 for 0 ms)
+  ok    /read-stale on a is never 200 while A is superseded (12 s, 200 for 0 ms)
+  ok    /lead on b stays 200 after the return of A (13 s, longest time away from 200: 0 ms)
+  -- A rejoins
+  rejoin took 22278 ms
+  ok    /lead is 200 on b: A follows B (after 3 ms)
+  ok    /write is 200 on both: A follows B (after 2116 ms)
+  ok    /read is 200 on both: A follows B (after 3 ms)
+  ok    /read-stale is 200 on both: A follows B (after 3 ms)
+  ok    /lead on b stays 200 through the rejoin of A (24 s, longest time away from 200: 0 ms)
+  ok    HAProxy: new reads go to either node (after 0 ms)
+  -- the link is cut. B still leads, A cannot know what it misses
+  ok    /lead is 200 on b: the link is cut (after 2 ms)
+  ok    /write is 200 on b: the link is cut (after 2207 ms)
+  ok    /read is 200 on b: the link is cut (after 2 ms)
+  ok    /read-stale is 200 on both: the link is cut (after 2 ms)
+  | /state on a: {"lag_seconds": null, "nodes": {"local": {"age_seconds": 4.7, "epoch": 2, "role": "follow", "up": true}, "peer": {"age_seconds": 34.7, "epoch": null, "role": null, "up": false}}, "read_only_tables": 2}
+  | lead: keeper_unavailable not_lead tables_read_only  write: keeper_unavailable tables_read_only  read: keeper_unavailable tables_read_only  read_stale: yes
+  ok    ClickHouse's own /ping on a says 200 in this state
+  ok    ClickHouse's own /replicas_status on a says 200 in this state
+  | system.replicas on a (tables, read-only tables, largest absolute_delay): [2, 2, 33]
+  ok    HAProxy: new reads go to B only, not to the copy that falls behind (after 0 ms)
+  ok    /lead on b stays 200 through the cut (36 s, longest time away from 200: 0 ms)
+  -- A is promoted although B still runs: two leads that cannot see each other
+  ok    /lead is 200 on both: both say they lead (after 312 ms)
+  ok    HAProxy: refuses new inserts (after 506 ms)
+  ok    HAProxy: 10 s of new inserts: 0 accepted of 495 (closed 495 times)
+  ok    HAProxy: the documented limit, a session opened to B before the promotion still writes there
+  -- the link is back. The node with the higher epoch stays open
+  ok    /lead is 200 on a: B is superseded (after 2 ms)
+  ok    /write is 200 on a: B is superseded (after 2 ms)
+  ok    /read is 200 on a: B is superseded (after 1126 ms)
+  ok    /read-stale is 200 on a: B is superseded (after 2 ms)
+  | /state on b: {"lag_seconds": 0, "nodes": {"local": {"age_seconds": 0.3, "epoch": 2, "role": "lead", "up": true}, "peer": {"age_seconds": 1.6, "epoch": 3, "role": "lead", "up": true}}, "read_only_tables": 0}
+  | lead: superseded  write: superseded  read: superseded  read_stale: superseded
+  ok    ClickHouse's own /ping on b says 200 in this state
+  ok    ClickHouse's own /replicas_status on b says 200 in this state
+  | system.replicas on b (tables, read-only tables, largest absolute_delay): [2, 0, 0]
+  ok    HAProxy: the session that was open to B is closed (2210 ms after the event)
+  ok    /lead on b is never 200 after it lost sight of A again (15 s, 200 for 0 ms)
+  ok    /lead is 200 on a: back to normal, A leads (after 3 ms)
+  ok    /write is 200 on both: back to normal, A leads (after 520 ms)
+  ok    /read is 200 on both: back to normal, A leads (after 3 ms)
+  ok    /read-stale is 200 on both: back to normal, A leads (after 2 ms)
+  ok    HAProxy: back to normal, new inserts go to A (after 0 ms)
+  ok    HAProxy: back to normal, new reads go to either node (after 0 ms)
+  ok    verify says IDENTICAL
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 0 active and 0 backup servers left. 4 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [ALERT]    (19421) : backend 'clickhouse_lead' has no server available!
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 0 active and 0 backup servers left. 1 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [ALERT]    (19421) : backend 'clickhouse_read' has no server available!
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 1 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 1 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [ALERT]    (19421) : backend 'clickhouse_lead' has no server available!
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [ALERT]    (19421) : backend 'clickhouse_read' has no server available!
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 1 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 1 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [ALERT]    (19421) : backend 'clickhouse_read' has no server available!
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 1 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse1 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse1 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_lead/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 1 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is DOWN, reason: Layer7 wrong status, code: 503, info: "Service Unavailable", check duration: 0ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | haproxy: [WARNING]  (19421) : Server clickhouse_read_stale/clickhouse2 is UP, reason: Layer7 check passed, code: 200, check duration: 0ms. 2 active and 0 backup servers online. 0 sessions requeued, 0 total in queue.
+  | serve a: serving health checks for node cd-71b753672cc8779c266b06b1-a on 127.0.0.11 port 53443
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: no (peer_unchecked)  /write: no (peer_unchecked)  /read: no (peer_unchecked)  /read-stale: no (peer_unchecked)
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: no (keeper_unavailable superseded tables_read_only)  /write: no (keeper_unavailable superseded tables_read_only)  /read: no (keeper_unavailable superseded tables_read_only)  /read-stale: no (superseded)
+  | serve a: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve a: /lead: no (not_lead peer_unchecked rejoin_unfinished)  /write: no (peer_unchecked rejoin_unfinished)  /read: no (peer_unchecked rejoin_unfinished)  /read-stale: no (peer_unchecked rejoin_unfinished)
+  | serve a: /lead: no (not_lead rejoin_unfinished)  /write: no (rejoin_unfinished)  /read: no (rejoin_unfinished)  /read-stale: no (rejoin_unfinished)
+  | serve a: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable not_lead)  /write: no (keeper_unavailable)  /read: no (keeper_unavailable)  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable not_lead tables_read_only)  /write: no (keeper_unavailable tables_read_only)  /read: no (keeper_unavailable tables_read_only)  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable promotion_unfinished tables_read_only)  /write: no (keeper_unavailable promotion_unfinished tables_read_only)  /read: no (keeper_unavailable promotion_unfinished tables_read_only)  /read-stale: yes
+  | serve a: /lead: no (keeper_unavailable tables_read_only)  /write: no (keeper_unavailable tables_read_only)  /read: no (keeper_unavailable tables_read_only)  /read-stale: yes
+  | serve a: /lead: yes  /write: yes  /read: no (lag_exceeded)  /read-stale: yes
+  | serve a: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve b: serving health checks for node cd-71b753672cc8779c266b06b1-b on 127.0.0.12 port 53443
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead peer_unchecked)  /write: no (peer_unchecked)  /read: no (peer_unchecked)  /read-stale: no (peer_unchecked)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead peer_unchecked)  /write: no (peer_unchecked)  /read: no (peer_unchecked)  /read-stale: no (peer_unchecked)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable not_lead)  /write: no (keeper_unavailable)  /read: no (keeper_unavailable)  /read-stale: yes
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable not_lead)  /write: no (keeper_unavailable)  /read: no (keeper_unavailable)  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable not_lead tables_read_only)  /write: no (keeper_unavailable tables_read_only)  /read: no (keeper_unavailable tables_read_only)  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable promotion_unfinished tables_read_only)  /write: no (keeper_unavailable promotion_unfinished tables_read_only)  /read: no (keeper_unavailable promotion_unfinished tables_read_only)  /read-stale: yes
+  | serve b: /lead: no (keeper_unavailable tables_read_only)  /write: no (keeper_unavailable tables_read_only)  /read: no (keeper_unavailable tables_read_only)  /read-stale: yes
+  | serve b: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: yes  /write: yes  /read: no (lag_exceeded)  /read-stale: yes
+  | serve b: /lead: yes  /write: yes  /read: yes  /read-stale: yes
+  | serve b: /lead: no (superseded)  /write: no (superseded)  /read: no (superseded)  /read-stale: no (superseded)
+  | serve b: /lead: no (local_unavailable)  /write: no (local_unavailable)  /read: no (local_unavailable)  /read-stale: no (local_unavailable)
+  | serve b: /lead: no (not_lead rejoin_unfinished)  /write: no (rejoin_unfinished)  /read: no (rejoin_unfinished)  /read-stale: no (rejoin_unfinished)
+  | serve b: /lead: no (not_lead)  /write: yes  /read: yes  /read-stale: yes
+  | who answers 200 on /lead /write /read /read-stale, at each change:
+  | 1798243339719 ? ? ? ?
+  | 1798243339772 none none none none
+  | 1798243340009 a both both both
+  | 1798243439508 none b b b
+  | 1798243439682 a both both both
+  | 1798243443886 none b b b
+  | 1798243444063 a both both both
+  | 1798243448268 none b b b
+  | 1798243448450 a both both both
+  | 1798243452620 none b b b
+  | 1798243452798 a both both both
+  | 1798243456979 a b b b
+  | 1798243457043 none b b b
+  | 1798243457216 a both both both
+  | 1798243462048 a a a a
+  | 1798243473401 a both both both
+  | 1798243477896 a a a a
+  | 1798243494356 a both both both
+  | 1798243497376 none none none b
+  | 1798243504983 none b b b
+  | 1798243505521 a both both both
+  | 1798243509225 none b b b
+  | 1798243510817 none none none b
+  | 1798243551157 b b b b
+  | 1798243570503 b b none b
+  | 1798243587966 b b b b
+  | 1798243592106 b both both both
+  | 1798243597881 b b b both
+  | 1798243661357 both both b both
+  | 1798243675145 a a none a
+  | 1798243676385 a a a a
+  | 1798243725804 a both both both
+  | new inserts, start end result: 1798243407142 1798243407163 a
+  | new inserts, start end result: 1798243494694 1798243497697 timeout
+  | new inserts, start end result: 1798243497717 1798243500659 closed
+  | new inserts, start end result: 1798243505674 1798243505700 a
+  | new inserts, start end result: 1798243509133 1798243509161 closed
+  | new inserts, start end result: 1798243509203 1798243512206 timeout
+  | new inserts, start end result: 1798243512226 1798243512227 closed
+  | new inserts, start end result: 1798243551154 1798243551176 b
+  | new inserts, start end result: 1798243661905 1798243661905 closed
+  | new inserts, start end result: 1798243677258 1798243677285 a
+== result: 107 ok, 0 failed, parts skipped: none (510 s)
+
+== the examples and the documentation show the same text
+...........
+----------------------------------------------------------------------
+Ran 11 tests in 0.010s
+
+OK
+Test run cd-e94495c6ec4e3a03c58f7e9f
+# clickduet routing
+# started:  2026-12-26T00:09:13Z
+# tool:     clickduet 0.1.0
+# runtime:  docker, client 28.0.4, server 28.0.4
+# host:     Linux 7.0.0-1020-azure x86_64; bash 5.2.21(1)-release; python 3.12.3
+# engine:   Ubuntu 24.04.5 LTS, kernel 7.0.0-1020-azure, x86_64, 4 CPUs, 16760320000 B
+# image:    docker.io/clickhouse/clickhouse-server:26.8
+#           id sha256:a0a61881e5332aba41a6901453f2be30db73ed8b6c63512bc724551fb88197b8, linux/amd64, 906876786 B
+#           digest clickhouse/clickhouse-server@sha256:3aaf0caa693307e5ca94343823afd24d0f3f518eddf1b3ecf887c6283e396ea2
+# server:   ClickHouse 26.8.76.5
+# other containers running on this engine when the run started: 0
+== systemd: the user unit
+  | systemd 255 (255.4-1ubuntu8.19)
+  ok    systemd-analyze verify accepts the unit as shipped
+  ok    it refuses a copy that starts a missing program
+  ok    daemon-reload and enable --now
+  ok    without a node /lead is 503, 52 ms after the start
+  ok    killed with SIGKILL: systemd started it again and it answers, 2159 ms after the kill
+  ok    stop: inactive, no failure recorded
+== result: 6 ok, 0 failed, parts skipped: none (3 s)

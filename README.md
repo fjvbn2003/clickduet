@@ -166,6 +166,10 @@ A healthy check exits 0. A degraded check exits 1. The threshold above is an exa
 If the epochs disagree, isolate writers and inspect both servers. Preserve Keeper data and detached parts before choosing a recovery path.
 
 See the [operations guide](docs/operations.md) for metrics and recovery steps.
+
+To send clients to the right node, run `clickduet serve` on both servers. It answers
+HTTP health checks for HAProxy or another balancer. [Routing guide](docs/routing.md)
+
 To try a partition on a disposable pair, run
 `./duet-lab run clickhouse --report replay.html` in [Duet Lab](https://github.com/fjvbn2003/duet-lab).
 
@@ -175,6 +179,7 @@ To try a partition on a disposable pair, run
 |---|---|
 | `up` | Start this node (server and Keeper) and join the pair. A lead whose peer was promoted meanwhile does not start Keeper. |
 | `check [--json] [--max-lag-seconds N]` | Read-only replication checks. Also accepts `--prometheus`. |
+| `serve [--listen HOST:PORT]` | HTTP health checks for a load balancer: `/lead`, `/write`, `/read`, `/read-stale`. Read-only. [Routing](docs/routing.md). |
 | `status` | Roles, epochs, Keeper membership, read-only tables, queues, and one quorum insert timed end to end. Exit 0 healthy, 1 degraded. |
 | `verify [--database D] [--require-table D.T]` | Compare replicated tables. Exit 0 for a match, 1 for differences, 2 for an uncovered selection. [Require tables](docs/operations.md#verify-the-expected-tables). `--json`, `--wait N`. |
 | `promote --plan` | Review [the candidate and confirmation procedure](docs/recovery.md) after fencing the old lead. |
@@ -330,6 +335,8 @@ The original performance numbers above come from the one-machine runs.
 ## Documentation
 
 - [examples/README.md](examples/README.md): the order of use on two servers.
+- [docs/routing.md](docs/routing.md): sending clients to the right node with a load
+  balancer.
 - [docs/design.md](docs/design.md): why one voter and one learner, what the
   probes showed, how `promote`, `rejoin` and `salvage` work, limits.
 - [docs/scenarios.md](docs/scenarios.md): every scenario and its numbers.

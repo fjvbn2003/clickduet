@@ -345,6 +345,7 @@ class KeeperPromotion(unittest.TestCase):
     def test_the_new_role_is_saved_with_a_mark_before_keeper_recovers(self):
         saved = []
         self.args.wait = 0
+        self.st["rejoining"] = True         # an unfinished rejoin must not keep the promoted node closed for `serve`
         with mock.patch.dict(
             self.promote.__globals__,
             write_configs=lambda st, **_kw: saved.append((st["role"], st["epoch"], st.get("recovering"))),
@@ -353,6 +354,7 @@ class KeeperPromotion(unittest.TestCase):
         ):
             self.assertEqual(self.promote(self.args), 1)
         self.assertEqual(saved, [("lead", 2, True)])
+        self.assertNotIn("rejoining", self.st)
         self.assertIn("--resume", "".join(call[0][0] for call in self.promote.__globals__["say"].call_args_list))
 
     def test_live_macros_must_match_disk(self):

@@ -4,7 +4,7 @@
 
 [두 VM 순차 재부팅 결과](../test/results/operations.md#rolling-reboot) · [관찰 기록](../test/results/rolling-reboot.json)
 
-[English](operations.md) · [빠른 시작](../README.ko.md#빠른-시작) · [보안](../SECURITY.md)
+[English](operations.md) · [빠른 시작](../README.ko.md#빠른-시작) · [라우팅](routing.ko.md) · [보안](../SECURITY.md)
 
 ## Podman 네트워크 점검
 

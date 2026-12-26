@@ -31,6 +31,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import stat
@@ -38,6 +39,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 
@@ -1320,18 +1322,24 @@ def check_limit(value):
     return int(value)
 
 
+def check_state(args):
+    """The saved state of this node, or None if a read-only command cannot use it."""
+    try:
+        st = load_state(args, must=False)
+        if (st and st["name"] == args.name and st["runtime"] in ("docker", "podman") and st["node"] in (1, 2)
+                and st["role"] in ("lead", "follow") and isinstance(st["epoch"], int)
+                and isinstance(st["keeper_port"], int) and 1 <= st["keeper_port"] <= 65535):
+            return st
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def cmd_check(args):
     nodes = {"local": False, "peer": False}
     faults, metrics = [], {}
-    try:
-        st = load_state(args, must=False)
-        if not st or st["name"] != args.name or st["runtime"] not in ("docker", "podman"):
-            return check_result(args, nodes, ["state_unavailable"])
-        if st["node"] not in (1, 2) or st["role"] not in ("lead", "follow") or not isinstance(st["epoch"], int):
-            return check_result(args, nodes, ["state_unavailable"])
-        if not isinstance(st["keeper_port"], int) or not 1 <= st["keeper_port"] <= 65535:
-            return check_result(args, nodes, ["state_unavailable"])
-    except (OSError, KeyError, TypeError, ValueError):
+    st = check_state(args)
+    if not st:
         return check_result(args, nodes, ["state_unavailable"])
 
     # Compare both live servers' macros with the on-disk intent. A half-finished
@@ -1487,6 +1495,335 @@ def cmd_status(args):
         say(line)
     say("HEALTHY" if ok[0] else "DEGRADED")
     return 0 if ok[0] else 1
+
+
+# ---------------------------------------------------------------- serve: health checks for a load balancer
+
+MAX_REQUEST = 8192              # bytes of request line and headers
+REQUEST_SECONDS = 5             # for the whole request and its answer
+MAX_CONNECTIONS = 64
+HTTP_STATUS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout",
+               431: "Request Header Fields Too Large", 503: "Service Unavailable"}
+HTTP_METHODS = ("GET", "HEAD", "OPTIONS")
+ROUTES = {"/lead": "lead", "/write": "write", "/read": "read", "/read-stale": "read_stale"}
+
+# One client for everything `serve` asks its own server. system.tables is limited to databases on this server:
+# measured, one PostgreSQL database whose host does not answer makes the unlimited count take 10 s.
+# A table without a Keeper session reports a meaningless delay, 0 or a Unix time.
+BLOCKED = "(is_readonly OR is_session_expired)"
+SERVE_Q = ("SELECT 'macro', macro, substitution FROM system.macros;\n"
+           "SELECT 'tables', (SELECT count() FROM system.tables WHERE engine LIKE 'Replicated%MergeTree' AND database IN "
+           "(SELECT name FROM system.databases WHERE engine IN ('Atomic', 'Ordinary', 'Replicated'))), count(), "
+           "countIf(database = '" + OWN_DB + "' AND table = 'canary'), maxIf(absolute_delay, NOT " + BLOCKED + ") "
+           "FROM system.replicas;\n"
+           "SELECT 'blocked', database, table, uuid FROM system.replicas WHERE " + BLOCKED)
+
+
+def limited(call, st, query, timeout):
+    """SQL that also ends inside the container. Killing `exec` on the host leaves its client running there, and a
+    client of a frozen server waited for more than 40 s without --handshake_timeout_ms (measured).
+    Not logged, because system.query_log would get several rows every --interval."""
+    return call(st, query, timeout=2 * timeout + 2,
+                extra=["--handshake_timeout_ms", str(timeout * 1000), "--receive_timeout", str(timeout),
+                       "--send_timeout", str(timeout), "--max_execution_time", str(timeout), "--log_queries", "0"])
+
+
+def local_look(st, timeout):
+    macros, tables, blocked = [], None, set()
+    for kind, *row in limited(sql, st, SERVE_Q, timeout):
+        if kind == "macro":
+            macros.append(row)
+        elif kind == "tables":
+            tables = [int(v) for v in row]
+        else:
+            blocked.add(tuple(row))
+    expected, present, canary, delay = tables
+    return macros_of(macros), expected > present or not canary, blocked, delay
+
+
+def local_facts(args):
+    """What `serve` knows about this node after one probe, or None."""
+    st = check_state(args)
+    if not st:
+        return None
+    # A new session needs a commit in Keeper's log, so this notices a lost lead long before the tables turn read-only.
+    keeper = keeper_has_leader(st) is True
+    live, loading, blocked, delay = local_look(st, args.timeout)
+    if keeper and (loading or blocked):
+        # A table is read-only for a moment while it is created. Only one that still is a little later counts. The
+        # uuid tells it from a table that was dropped and created again under the same name meanwhile.
+        time.sleep(0.5)
+        live, loading, again, delay = local_look(st, args.timeout)
+        blocked &= again
+    if not live:
+        return None
+    marks = [("needs_lead", "not_joined"), ("rejoining", "rejoin_unfinished"), ("recovering", "promotion_unfinished")]
+    return dict(live, marks=[why for key, why in marks if st.get(key)], keeper=keeper, loading=loading,
+                same=all(live[k] == st[k] for k in ("node", "role", "epoch")), blocked=len(blocked),
+                delay=delay if keeper and not loading and not blocked else None)
+
+
+def peer_look(args):
+    st = check_state(args)
+    query = "SELECT macro, substitution FROM clusterAllReplicas('{peer}', system.macros)"
+    return macros_of(limited(peer_sql, st, query, args.timeout)) if st else None
+
+
+def route_faults(me, peer, newest, asked, max_lag):
+    """{route: why this node must not get those clients}. PEER is its last answer that is still recent, NEWEST the
+    highest epoch it ever reported, ASKED whether it was asked since this node began to answer."""
+    stale = [why for why in me["marks"] if why != "promotion_unfinished"]
+    if peer and peer["node"] == me["node"]:
+        stale.append("node_identity")
+    elif newest > me["epoch"]:
+        stale.append("superseded")
+    elif peer and peer["role"] == me["role"] == "lead" and peer["epoch"] == me["epoch"]:
+        stale.append("split_brain")
+    if not asked:
+        stale.append("peer_unchecked")
+    if me["loading"]:
+        stale.append("tables_missing")
+    write = stale + [why for why in me["marks"] if why == "promotion_unfinished"]
+    if not me["same"]:
+        write.append("state_mismatch")
+    if not me["keeper"]:
+        write.append("keeper_unavailable")
+    if me["blocked"]:
+        write.append("tables_read_only")
+    late = me["delay"] is not None and me["delay"] > max_lag
+    return {"lead": write + ([] if me["role"] == "lead" else ["not_lead"]), "write": write,
+            "read": write + (["lag_exceeded"] if late else []), "read_stale": stale}
+
+
+class RoleWatch:
+    """Polls each node in its own thread with read-only checks. Requests only read the last results, so the
+    number of processes does not depend on the number of requests, and a peer that hangs does not delay this node."""
+
+    def __init__(self, args):
+        self.args = args
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.said = None
+        never = (None, None)                                # (facts or None, when the probe began)
+        self.last = {"local": never, "peer": never}         # the last probe, answered or not
+        self.answered = {"local": never, "peer": never}     # the last probe that got an answer
+        self.up_since = None    # when this node began to answer without a gap
+        self.epochs = {}        # {node: highest epoch it reported}: a peer that was promoted stays so when it falls silent
+
+    def record(self, side, f, began, gap=False):
+        if side == "local":
+            # This process may have been suspended: then no probe failed, but the last answer has expired.
+            before = self.answered["local"][1]
+            if gap or (before is not None and time.monotonic() - before > self.args.stale_after):
+                self.up_since = None
+            if f:
+                self.up_since = self.up_since or began
+        elif f:
+            self.epochs[f["node"]] = max(self.epochs.get(f["node"], 0), f["epoch"])
+        self.last[side] = (f, began)
+        if f:
+            self.answered[side] = (f, began)
+
+    def state(self):
+        """What /state shows. It holds roles, numbers and fixed words, never a name or an address."""
+        now, limit = time.monotonic(), self.args.stale_after
+        last, answered, up_since = dict(self.last), dict(self.answered), self.up_since
+
+        def recent(sample):
+            return sample[0] if sample[1] is not None and now - sample[1] <= limit else None
+        me, peer, seen = recent(last["local"]), recent(last["peer"]), recent(answered["peer"])
+        if me:
+            asked = up_since is not None and last["peer"][1] is not None and last["peer"][1] >= up_since
+            faults = route_faults(me, seen, self.epochs.get(3 - me["node"], 0), asked, self.args.max_lag_seconds)
+        else:
+            # An answer that is too old means that the poller itself is stuck.
+            faults = dict.fromkeys(ROUTES.values(), ["local_stale" if last["local"][0] else "local_unavailable"])
+        nodes = {}
+        for side, f in (("local", me), ("peer", peer)):
+            began = answered[side][1]
+            nodes[side] = {"up": bool(f), "role": f["role"] if f else None, "epoch": f["epoch"] if f else None,
+                           "age_seconds": None if began is None else round(now - began, 1)}
+        out = {"schema": 1, "tool": "clickduet", "nodes": nodes, "lag_seconds": me["delay"] if me else None,
+               "read_only_tables": me["blocked"] if me else None}
+        out.update((route, {"ready": not why, "reasons": sorted(why)}) for route, why in faults.items())
+        return out
+
+    def announce(self):
+        """One line in the journal each time an answer changes."""
+        with self.lock:
+            state = self.state()
+            line = "  ".join("%s: %s" % (path, "yes" if state[k]["ready"] else "no (%s)" % " ".join(state[k]["reasons"]))
+                             for path, k in ROUTES.items())
+            if line != self.said:
+                self.said = line
+                try:
+                    say(line)
+                except OSError:     # nobody reads the log any more. Keep polling
+                    pass
+
+    def poll(self, side):
+        gone = cut = repeated = False       # no answer; an answer, but no Keeper session; this probe was a repeated one
+        while not self.stop.is_set():
+            began, was = time.monotonic(), (gone, cut)
+            try:
+                f = local_facts(self.args) if side == "local" else peer_look(self.args)
+            except Exception:               # whatever went wrong, it is not an answer
+                f = None
+            gone = not f
+            cut = not gone and side == "local" and not f["keeper"]
+            self.record(side, f, began, gap=gone and was[0])
+            self.announce()
+            # Ask again at once, so that one lost probe does not close a node for an interval.
+            repeated = not repeated and ((gone and not was[0]) or (cut and not was[1]))
+            if not repeated:
+                self.stop.wait(self.args.interval)
+
+
+def http_answer(method, target, state):
+    """(status, content type, body) for one request."""
+    path = target.split("?", 1)[0]
+    if path != "/state" and path not in ROUTES:
+        return 404, "text/plain", "not found\n"
+    if method not in HTTP_METHODS:
+        return 405, "text/plain", "method not allowed\n"
+    if path == "/state":
+        return 200, "application/json", json.dumps(state(), sort_keys=True) + "\n"
+    part = state()[ROUTES[path]]
+    return (200, "text/plain", "yes\n") if part["ready"] else (503, "text/plain", "no: %s\n" % " ".join(part["reasons"]))
+
+
+def http_request(conn, end):
+    """The method and target of one request, or the status that refuses it."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        if len(data) > MAX_REQUEST:
+            return 431
+        left = end - time.monotonic()
+        if left <= 0:
+            return 408
+        conn.settimeout(left)
+        try:
+            chunk = conn.recv(4096)
+        except socket.timeout:
+            return 408
+        if not chunk:
+            return None
+        data += chunk
+    head = data.split(b"\r\n\r\n", 1)[0]
+    if len(head) > MAX_REQUEST:
+        return 431
+    m = re.match(r"([A-Za-z]{1,32}) ([!-~]{1,2048}) HTTP/1\.[01]\Z", head.split(b"\r\n", 1)[0].decode("latin-1"))
+    return m.groups() if m else 400
+
+
+def http_serve_one(conn, state):
+    end = time.monotonic() + REQUEST_SECONDS
+    try:
+        request = http_request(conn, end)
+        if request is None:
+            return
+        method, answer = "GET", None
+        if isinstance(request, int):
+            answer = request, "text/plain", HTTP_STATUS[request].lower() + "\n"
+        else:
+            method = request[0]
+            answer = http_answer(method, request[1], state)
+        status, kind, body = answer
+        head = ["HTTP/1.1 %d %s" % (status, HTTP_STATUS[status]), "Content-Type: " + kind,
+                "Content-Length: %d" % len(body), "Cache-Control: no-store", "Connection: close"]
+        if status == 405 or method == "OPTIONS":
+            head.append("Allow: " + ", ".join(HTTP_METHODS))
+        text = "\r\n".join(head) + "\r\n\r\n" + ("" if method == "HEAD" else body)
+        conn.settimeout(max(0.1, end - time.monotonic()))
+        conn.sendall(text.encode("ascii"))
+        # Closing with unread input resets the connection, and the client could lose the answer.
+        conn.shutdown(socket.SHUT_WR)
+        rest, end = 1 << 16, time.monotonic() + 0.5
+        while rest > 0 and time.monotonic() < end:
+            conn.settimeout(max(0.01, end - time.monotonic()))
+            chunk = conn.recv(4096)
+            rest -= len(chunk) or rest
+    except OSError:                 # includes a timeout
+        pass
+    finally:
+        conn.close()
+
+
+def http_loop(listener, state, stop):
+    """Answer requests until STOP is set. A connection above the limit is closed at once."""
+    slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def work(conn):
+        try:
+            http_serve_one(conn, state)
+        finally:
+            slots.release()
+    listener.settimeout(0.25)
+    while not stop.is_set():
+        try:
+            conn = listener.accept()[0]
+        except socket.timeout:
+            continue
+        except OSError:
+            stop.wait(0.1)          # out of file descriptors, or the client is gone already
+            continue
+        if not slots.acquire(False):
+            conn.close()
+            continue
+        try:
+            threading.Thread(target=work, args=(conn,), daemon=True).start()
+        except RuntimeError:
+            slots.release()
+            conn.close()
+    listener.close()
+    end = time.monotonic() + 2      # let answers that are being sent finish
+    for _ in range(MAX_CONNECTIONS):
+        if not slots.acquire(timeout=max(0, end - time.monotonic())):
+            break
+
+
+def listen_address(text):
+    m = re.fullmatch(r"(?:\[([0-9A-Fa-f:.]+(?:%[\w.-]+)?)\]|([A-Za-z0-9_.-]+)):([0-9]{1,5})", text)
+    if not m or not 0 < int(m.group(3)) < 65536:
+        raise argparse.ArgumentTypeError("expected HOST:PORT, with an IPv6 address in brackets")
+    return m.group(1) or m.group(2), int(m.group(3))
+
+
+def open_listener(host, port):
+    family, kind, proto, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)[0]
+    s = socket.socket(family, kind, proto)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(address)
+        s.listen(MAX_CONNECTIONS)
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def cmd_serve(args):
+    host, port = args.listen
+    try:
+        listener = open_listener(host, port)
+    except OSError as e:
+        die("cannot listen on %s port %d: %s" % (host, port, e.strerror or e), 1)
+    args.timeout = max(1, min(3, int(args.stale_after) // 3))       # seconds for one step of a probe
+    watch = RoleWatch(args)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: watch.stop.set())
+    pollers = [threading.Thread(target=watch.poll, args=(side,), daemon=True) for side in ("local", "peer")]
+    say("serving health checks for node %s on %s port %d" % (args.name, host, port))
+    if not check_state(args):
+        say("no usable state in %s. Every answer is 503 until `clickduet up` has run" % conf_dir(args))
+    for t in pollers:
+        t.start()
+    http_loop(listener, watch.state, watch.stop)
+    end = time.monotonic() + 2
+    for t in pollers:
+        t.join(max(0, end - time.monotonic()))
+    say("stopped")
+    return 0
 
 
 # ---------------------------------------------------------------- verify
@@ -1978,6 +2315,7 @@ def cmd_promote(args):
     old_epoch = st["epoch"]
     st["role"], st["epoch"] = "lead", old_epoch + 1
     st["recovering"] = True         # until the normal Keeper is started; `promote --resume` starts from this
+    st.pop("rejoining", None)       # what an unfinished rejoin did not fetch is part of the accepted loss
     return finish_promotion(args, st, backup, t0)
 
 
@@ -2069,6 +2407,8 @@ def cmd_rejoin(args):
             if not rejoin_ready(st, peer, min(args.wait, 10)):
                 say("Already a learner. Check table creation with `clickduet join` and inspect both copies.")
                 return 1
+            if st.pop("rejoining", None):       # an earlier `rejoin` stopped after the point of no return
+                save_state(st)
             say("this node already follows the peer at epoch %d. Both replicas are active." % st["epoch"])
             say("(`rejoin --wipe` plans a rebuild on fresh storage.)")
             return 0
@@ -2104,6 +2444,7 @@ def cmd_rejoin(args):
     aside = empty_store(st, "keeper_data")
     st["role"], st["epoch"] = "follow", peer["epoch"]
     st.pop("recovering", None)
+    st["rejoining"] = True          # until both replicas are complete; `serve` keeps clients away meanwhile
     write_configs(st, rejoining=True)
     start(keeper_cmd(st), "the Keeper container")
     # This Keeper cannot ask to be let in: the lead's Keeper offers it its place, and the longer the lead's
@@ -2168,6 +2509,8 @@ def cmd_rejoin(args):
     if not rejoin_ready(st, peer, args.wait):
         say("Rejoin incomplete. Keep traffic isolated and inspect both copies before proceeding.")
         return 1
+    st.pop("rejoining")
+    save_state(st)
     say("REJOINED: this node (was %s) now follows n%d at epoch %d; Keeper is a learner on Raft port %d"
         % (was, peer["node"], st["epoch"], raft_port(st["epoch"])))
     say("  Keeper joined after %.1f s. Replicas active and queues empty after %.1f s%s%s"
@@ -2671,6 +3014,17 @@ def main():
                    help="fail above this largest absolute delay on either node, seconds (default 59)")
     p.set_defaults(fn=cmd_check)
 
+    p = sub.add_parser("serve", help="answer HTTP health checks for a load balancer (never changes a node)")
+    node(p)
+    p.add_argument("--listen", type=listen_address, default="127.0.0.1:8124", metavar="HOST:PORT",
+                   help="address to answer on (default 127.0.0.1:8124). There is no login: keep it private")
+    p.add_argument("--interval", type=float, default=2, metavar="S", help="seconds between probes (default 2)")
+    p.add_argument("--stale-after", type=float, default=10, metavar="S",
+                   help="answer 503 when the last answer of the node is older than this (default 10)")
+    p.add_argument("--max-lag-seconds", type=check_limit, default=59, metavar="N",
+                   help="/read: largest replication delay of this node, seconds (default 59)")
+    p.set_defaults(fn=cmd_serve)
+
     p = sub.add_parser("status", help="roles, Keeper, read-only tables, and whether a write here reaches the peer")
     node(p)
     p.add_argument("--timeout", type=float, default=10, help="seconds to wait for the canary (default 10)")
@@ -2773,6 +3127,12 @@ def main():
         ap.error("verify: --wait must be a finite nonnegative number of seconds")
     if args.cmd == "check" and not 1 <= args.timeout <= 999:
         ap.error("check: --timeout must be between 1 and 999 seconds")
+    if args.cmd == "serve" and not 0.2 <= args.interval <= 60:
+        ap.error("serve: --interval must be between 0.2 and 60 seconds")
+    # An answer keeps getting older until the next probe has ended. Without room for that a healthy node would go stale.
+    # Rounded, because 0.64 + 1 is more than 1.64 in floating point.
+    if args.cmd == "serve" and not round(args.interval + max(args.interval, 1), 6) <= args.stale_after <= 300:
+        ap.error("serve: --stale-after must be at least twice --interval, at least 1 second above it, and at most 300 seconds")
     if not args.cmd:
         ap.print_help()
         return 2

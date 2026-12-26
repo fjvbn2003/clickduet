@@ -142,6 +142,7 @@ class Rejoin(unittest.TestCase):
     def rejoin_running(self, **overrides):
         self.state.return_value = ("running", 0)
         self.args.yes = True
+        self.marks = []             # the mark `serve` reads, at each time the state is saved
         self.server_id = "a" * 64
         self.keeper_id = "b" * 64
         self.stopped = mock.Mock(return_value=self.keeper_id)
@@ -158,7 +159,8 @@ class Rejoin(unittest.TestCase):
             stop_container=self.stopped,
             remove_stopped=self.remove,
             empty_store=mock.Mock(return_value=None),
-            write_configs=mock.Mock(),
+            write_configs=mock.Mock(side_effect=lambda st, **_kw: self.marks.append(st.get("rejoining"))),
+            save_state=mock.Mock(side_effect=lambda st: self.marks.append(st.get("rejoining"))),
             keeper_members=mock.Mock(return_value={1: "learner", 2: "participant"}),
             queues_empty=mock.Mock(return_value=True),
             sql=mock.Mock(
@@ -191,6 +193,23 @@ class Rejoin(unittest.TestCase):
         self.assertNotIn("REJOINED", self.out.getvalue())
         self.assertIn("could not create", self.out.getvalue())
         self.assertFalse(self.globs["write_configs"].call_args.kwargs.get("rejoining"))
+
+    def test_the_mark_stays_until_both_replicas_are_complete(self):
+        self.rejoin_running()
+        self.assertEqual(self.cmd(self.args), 0)
+        self.assertEqual(self.marks, [True, True, None])
+        self.st.update(role="lead", epoch=1)
+        self.marks.clear()
+        self.globs["queues_empty"].return_value = False
+        self.assertEqual(self.cmd(self.args), 1)
+        self.assertEqual(self.marks, [True, True])
+        # The same command again finds a learner. It clears the mark only when the queues are empty.
+        self.marks.clear()
+        self.assertEqual(self.cmd(self.args), 1)
+        self.assertTrue(self.st["rejoining"])
+        self.globs["queues_empty"].return_value = True
+        self.assertEqual(self.cmd(self.args), 0)
+        self.assertEqual(self.marks, [None])
 
     def test_unfinished_queue_never_prints_success(self):
         self.rejoin_running(queues_empty=mock.Mock(return_value=False))

@@ -104,6 +104,7 @@ make unit                 # offline checks and guard regressions, no containers
 test/quadlet.sh           # disposable Linux host with rootless Podman and user systemd
 make test                 # all scenarios; Podman, or Docker where there is no Podman
 make test T="s01 s06"     # only these scenarios
+make routing              # `serve`, and HAProxy between a client and two nodes
 make probes               # the Keeper probes behind the design
 CLICKDUET_RUNTIME=docker make test
 make clean                # list runs, then use make clean RUN=<run-id>
@@ -116,6 +117,7 @@ usage in [docs/scenarios.md](docs/scenarios.md#test-host).
 | Script | What it is |
 |---|---|
 | `test/scenarios.sh` | The failure scenarios. This is the test suite. |
+| `test/routing.sh` | `serve` and the files of `examples/routing/` against two real nodes. Runs HAProxy and systemd where they are installed. |
 | `test/lib.sh` | The rig: two nodes on one machine, a network that stands in for the link. |
 | `test/probes/keeper-learner.sh` | The Keeper-only probes (s00) that decided the design: learner recovery, the returning old voter, the Raft port. |
 

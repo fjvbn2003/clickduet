@@ -22,22 +22,6 @@ done
 # every few seconds, so a rejoin that has not finished after this long has failed.
 REJOIN_WAIT=${CLICKDUET_TEST_REJOIN_WAIT:-300}
 
-header() {
-  local dig
-  echo "# clickduet scenarios"
-  echo "# started:  $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "# tool:     $($M --version)"
-  echo "# runtime:  $CT, client $($CT version --format '{{.Client.Version}}' 2>/dev/null), server $($CT version --format '{{.Server.Version}}' 2>/dev/null || echo n/a)"
-  echo "# host:     $(uname -s) $(uname -r) $(uname -m)$(command -v sw_vers >/dev/null 2>&1 && echo ", macOS $(sw_vers -productVersion)"); bash $BASH_VERSION; python $(python3 -c 'import platform; print(platform.python_version())')"
-  echo "# engine:   $($CT info --format '{{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.Architecture}}, {{.NCPU}} CPUs, {{.MemTotal}} B' 2>/dev/null || echo n/a)"
-  dig=$($CT image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}(no registry digest: the image was loaded from a file){{end}}' "$IMG" 2>/dev/null)
-  echo "# image:    $IMG"
-  echo "#           id $($CT image inspect --format '{{.Id}}' "$IMG" 2>/dev/null), $($CT image inspect --format '{{.Os}}/{{.Architecture}}, {{.Size}} B' "$IMG" 2>/dev/null)"
-  echo "#           digest $dig"
-  echo "# server:   ClickHouse $($CT run --rm --entrypoint /usr/bin/clickhouse "$IMG" local -q 'select version()' 2>/dev/null)"
-  echo "# other containers running on this engine when the run started: $($CT ps -q | wc -l | tr -d ' ')"
-}
-
 # qf: like q, and an INSERT gives up at the first Keeper error instead of retrying (the server default is 20 retries)
 qf() { local n=$1; shift; $CT exec "${RIG}-$n" clickhouse-client --config-file /etc/clickduet/client.xml --async_insert 0 --insert_keeper_max_retries 0 "$@" </dev/null; }
 
@@ -596,7 +580,7 @@ s19() { echo "== s19 bundle and load (offline hosts); Quadlet unit text"
 }
 
 T0=$(ms)
-header
+run_header "clickduet scenarios"
 for scenario in "$@"; do
   started=$(ms)
   run_scenario "$scenario"
