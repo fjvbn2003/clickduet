@@ -58,6 +58,7 @@ Every run prints, before its results:
 | `dev-arm64-docker-probe-newid.log` | An earlier form of the Keeper probe in which the promoted Keeper takes a new server id (4) and keeps the Raft port. It still exits 133 when the old voter returns | no checks; a transcript |
 | `dev-arm64-docker-s22-s10.log` | `test/scenarios.sh s22 s10` from 2026-12-25: a resumed promotion, and split brain with NULL rows and a detached partition | 47 ok, 0 failed, 399 s |
 | `routing-arm64-docker.log` | `test/routing.sh` from 2026-12-25 (UTC): the answers of `serve` in every state of a pair. HAProxy and systemd were not installed, so those parts are skipped (exit 77). Four other containers ran on the same engine when it started | 86 ok, 0 failed, 433 s |
+| `routing-x86_64-ci-docker.log` | GitHub Actions run 51867730072, job `routing (docker)`: `test/routing.sh haproxy`, then `test/routing.sh systemd`, HAProxy 2.8.30, systemd 255, Docker 28.0.4, ubuntu-24.04 x86_64 | 107 ok, 0 failed, 510 s; 6 ok, 0 failed, 3 s |
 
 The four `0.1.0-arm64` runs were made one after the other on 2026-12-14
 (UTC), on commit `cbc292a` with the code as it is in this repository. The

@@ -165,7 +165,7 @@ HTTP 요청은 마지막 결과만 읽고 새 조회를 시작하지 않습니�
 [clickduet-serve.service](../examples/routing/clickduet-serve.service)를
 `~/.config/systemd/user/`에 복사하고 실제 경로와 주소로 고칩니다.
 
-> 아직 서버에서 실행해 보지 않았습니다. CI의 `routing` 작업이 이 유닛을 검사하고 실행합니다.
+CI의 `routing` 작업이 systemd 255로 이 유닛을 검사하고 실행합니다.
 
 ```ini
 [Unit]
@@ -292,8 +292,19 @@ backend clickhouse_read_stale
 달라집니다. 여기에 로드 밸런서의 시간이 더해집니다. 예제에서는 검사가 두 번 실패해야 합니다.
 `test/test_serve.py`는 위의 모든 원인을 컨테이너 없이 시험합니다.
 
-Podman, x86_64, 실제 HAProxy, systemd는 CI에서 실행하며 아직 여기에 기록이 없습니다. 서버 두 대에
-나눈 구성, 많은 테이블, 부하는 시험하지 않았습니다.
+예제 설정은 CI에서 HAProxy 2.8.30으로 실행했습니다. 환경은 Ubuntu 24.04와 Docker 28.0.4입니다
+([로그](../test/results/routing-x86_64-ci-docker.log)). CI에서는 Podman으로도 같은 시험을 합니다. 아래는
+각각 한 번씩 시험한 결과입니다.
+
+| 상황 | HAProxy를 거친 클라이언트 |
+| --- | --- |
+| lead를 일시 정지 | 열려 있던 세션이 6.0초 뒤에 끊겼습니다. 새 읽기는 follow로 갔습니다. |
+| lead를 강제 종료하고 follow를 직접 승격 | 42초 동안 INSERT가 받아들여지지 않았습니다. 이 가운데 승격에 27초가 걸렸습니다. |
+| 연결을 끊음 | 새 읽기는 lead로만 갔습니다. |
+| lead가 둘 | 새 INSERT 495건이 모두 거부됐습니다. **승격 전에 열어 둔 세션은 이전 lead에 계속 썼습니다.** |
+| 연결을 복구 | 밀려난 lead로 열려 있던 세션이 2.2초 뒤에 끊겼습니다. |
+
+서버 두 대에 나눈 구성, 많은 테이블, 부하는 시험하지 않았습니다.
 
 ```sh
 test/routing.sh                  # 두 부분 모두

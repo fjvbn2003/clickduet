@@ -171,7 +171,7 @@ They are not written to `system.query_log`. In the test run each idle server use
 Copy [clickduet-serve.service](../examples/routing/clickduet-serve.service) to
 `~/.config/systemd/user/` and put in your own path and address.
 
-> Not run on a server yet. The `routing` job in CI checks and starts it.
+The `routing` job in CI checks this unit and starts it, with systemd 255.
 
 ```ini
 [Unit]
@@ -299,8 +299,19 @@ A change shows up at the next probe, so these times depend on when it falls into
 interval. The balancer adds its own delay, 2 failed checks in the example.
 `test/test_serve.py` covers every reason above without a container.
 
-Podman, x86_64, real HAProxy and systemd run in CI and have no log here yet. Two
-separate servers, many tables and load have not been tested.
+HAProxy 2.8.30 ran with the example in CI, on Ubuntu 24.04 with Docker 28.0.4
+([log](../test/results/routing-x86_64-ci-docker.log)). CI repeats it with Podman.
+These are single trials:
+
+| Event | Clients behind HAProxy |
+| --- | --- |
+| Lead frozen | The open session was closed after 6.0 s. New reads went to the follow. |
+| Lead killed, follow promoted by hand | 42 s without an accepted insert. The promotion took 27 s of that. |
+| Link cut | New reads went only to the lead. |
+| Two leads | 0 of 495 new inserts accepted. **A session opened before the promotion still wrote to the old lead.** |
+| Link restored | The session on the superseded lead was closed after 2.2 s. |
+
+Two separate servers, many tables and load have not been tested.
 
 ```sh
 test/routing.sh                  # both parts

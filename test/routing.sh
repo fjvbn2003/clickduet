@@ -139,6 +139,15 @@ print("  | /state on %s: %s" % (sys.argv[1], json.dumps({k: s[k] for k in ("node
 print("  | " + "  ".join("%s: %s" % (k, " ".join(s[k]["reasons"]) or "yes") for k in ("lead", "write", "read", "read_stale")))' \
     "$1" "http://$(addr "$1"):$HP/state" || bad "/state on $1"
 }
+# sees_peer a|b: wait until the last question of its `serve` to the peer was answered
+sees_peer() {
+  for _ in $(seq 120); do
+    curl -s -m 5 "http://$(addr "$1"):$HP/state" |
+      python3 -c 'import json, sys; sys.exit(not json.load(sys.stdin)["nodes"]["peer"]["up"])' 2>/dev/null && return 0
+    sleep 0.5
+  done
+  return 1
+}
 # ends TEXT write|read RESULT: how a new connection through HAProxy ends, for 3 s in a row
 ends() {
   local t port=$WP
@@ -341,6 +350,8 @@ part_haproxy() {
   sleep 15
   never /lead b "$t0" "after it lost sight of A again"
   heal_a || bad "restore the link again"
+  # `rejoin` asks the lead once and stops without an answer. A link that was just restored can take longer than that.
+  sees_peer b || bad "B does not reach A again"
   out=$(Mb rejoin --yes --wait "$REJOIN_WAIT" 2>&1) || bad "rejoin B: $out"
   all a both both both "back to normal, A leads"
   ends "back to normal, new inserts go to A" write a
