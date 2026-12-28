@@ -14,6 +14,20 @@ While the version is 0.x, any release may change commands, options or output.
   [docs/routing.md](docs/routing.md), with an HAProxy example and a systemd unit.
   A new CI job runs both.
 
+- `rejoin --wipe` refuses while the lead still waits for parts that only this
+  node has, and its preview names them. Before, the rebuilt pair replaced each
+  of them by an empty part and `rejoin` reported success. In the test, three
+  acknowledged rows were then on neither node, only in the retained old volume.
+  A `rejoin` without `--wipe` delivers them. `--accept-data-loss` goes on
+  without them.
+
+- A `rejoin` after a longer outage no longer waits up to a minute for parts that
+  the new lead had failed to fetch. ClickHouse doubles the pause between attempts
+  up to 60 s, now 5 s. In the test, the time from Keeper having joined to both
+  replicas being complete fell from 62.6 s to 5.1 s. An existing pair gets the
+  setting when its configuration is written again, by a `rejoin` or by `down` and
+  `up`.
+
 - `rejoin` now marks the saved state (`"rejoining": true`) until both replicas are
   complete, so that `serve` keeps clients away from a half finished one. The mark
   goes when `rejoin --yes` ends with status 0, or when the node is promoted.

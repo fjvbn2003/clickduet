@@ -25,7 +25,8 @@ class Rejoin(unittest.TestCase):
             keeper_data="keeper-store",
         )
         self.args = argparse.Namespace(
-            name="site", wipe=False, yes=False, new_volume=None, wait=3, start_timeout=5, no_seed=False
+            name="site", wipe=False, yes=False, new_volume=None, wait=3, start_timeout=5, no_seed=False,
+            accept_data_loss=False,
         )
         self.run = mock.Mock(side_effect=AssertionError("unexpected runtime mutation"))
         self.attach = mock.Mock(side_effect=AssertionError("unexpected container action"))
@@ -65,6 +66,31 @@ class Rejoin(unittest.TestCase):
         self.assertEqual(self.cmd(self.args), 1)
         self.assertIn("n2", self.out.getvalue())
         self.assertIn("epoch 2", self.out.getvalue())
+        self.attach.assert_not_called()
+
+    def test_wipe_refuses_while_the_lead_waits_for_parts_of_this_node(self):
+        self.state.return_value = ("running", 0)
+        self.args.wipe = True
+        asked = []
+
+        def peer_sql(st, query, **_kw):
+            asked.append(query)
+            return [["app", "t", "2"], ["app", "w", "1"]] if "replication_queue" in query else [["/path"]]
+
+        with mock.patch.dict(self.cmd.__globals__, peer_sql=peer_sql, wait_for=lambda fn, *args: fn()):
+            self.assertEqual(self.cmd(self.args), 1)
+            self.assertIn("still waits for 3 part(s) (app.t: 2, app.w: 1)", self.out.getvalue())
+            self.args.yes = True
+            with self.assertRaises(SystemExit):
+                self.cmd(self.args)
+        self.assertIn("without --wipe", self.out.getvalue())
+        self.assertIn("source_replica = 'n1'", asked[0])
+        self.attach.assert_not_called()
+
+    def test_accepting_the_loss_needs_wipe(self):
+        self.args.accept_data_loss = True
+        with self.assertRaises(SystemExit):
+            self.cmd(self.args)
         self.attach.assert_not_called()
 
     def test_changed_peer_aborts_before_stop(self):

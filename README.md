@@ -183,7 +183,7 @@ To try a partition on a disposable pair, run
 | `status` | Roles, epochs, Keeper membership, read-only tables, queues, and one quorum insert timed end to end. Exit 0 healthy, 1 degraded. |
 | `verify [--database D] [--require-table D.T]` | Compare replicated tables. Exit 0 for a match, 1 for differences, 2 for an uncovered selection. [Require tables](docs/operations.md#verify-the-expected-tables). `--json`, `--wait N`. |
 | `promote --plan` | Review [the candidate and confirmation procedure](docs/recovery.md) after fencing the old lead. |
-| `rejoin [--wipe]` | Preview making this node follow the peer. Confirm with `--yes`. A rebuild with `--wipe` retains the previous server data and seeds replicated tables on fresh storage. |
+| `rejoin [--wipe]` | Preview making this node follow the peer. Confirm with `--yes`. A rebuild with `--wipe` retains the previous server data and seeds replicated tables on fresh storage. It refuses while the lead still waits for parts that only this node has. |
 | `promote --resume` | Finish a promotion that stopped half way. Needs `--peer-fenced RECORD`. See the [recovery guide](docs/recovery.md#a-promotion-that-stopped-half-way). |
 | `salvage` | Count the rows in the parts `rejoin` set aside that the tables do not have. `--apply` inserts them. Partitions detached by hand are listed and skipped unless you add `--include-detached`. |
 | `join` | On a follow: create the peer's replicated tables here. |

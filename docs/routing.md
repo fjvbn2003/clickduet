@@ -83,7 +83,10 @@ reads go to the lead while the link is cut and to the follow when the lead is go
 
 After a promotion the new lead may know of a part that only the old lead has. It
 then waits for it, the delay grows, and `/read` closes with `lag_exceeded`. Reads
-continue over `/read-stale`.
+continue over `/read-stale`. The return of the old lead alone does not end this:
+until `rejoin` it uses its own Keeper, and the new lead does not ask it for the part.
+In a CI run with inserts all the time, this happened in 9 of 12 promotions behind a
+cut link. `/read` opens again when the `rejoin` is complete.
 
 ## What the checks of ClickHouse do not show
 

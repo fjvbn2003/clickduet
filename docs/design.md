@@ -134,6 +134,12 @@ The server config also sets `merge_tree.initialization_retry_period` to 5 s
 starts a moment before its Keeper answers, needed 67 s to catch up; with 5 s
 it needed 4 to 6 s (s03 in [scenarios.md](scenarios.md)).
 
+`max_postpone_time_for_failed_replicated_fetches_ms` and the same setting for
+merges are 5 s, not 60 s. A new lead keeps asking for a part that only the old
+lead has, and pauses longer after each failure. `rejoin` ends when the part is
+there. After 75 s without the old lead it took 62.6 s from Keeper having joined
+with the default, and 5.1 s with 5 s (one run each, arm64 Docker, s23 covers it).
+
 ## Roles and the epoch
 
 `state.json` in the node's config directory holds the role (`lead` or
@@ -324,6 +330,9 @@ moves a host directory aside or creates a fresh named volume and verifies
 its random ownership label. The CLI records prior storage in `previous_data`.
 It removes this replica's registration from Keeper (`SYSTEM DROP REPLICA`),
 creates the peer's replicated tables and lets them fetch parts (s12).
+It refuses while the peer's queue names this replica as the source of a part. Once
+this replica is registered anew, ClickHouse treats such a part as lost and puts an
+empty one in its place, on both nodes (s23).
 Keep independent backups. Local tables and any missing history still need
 a separate recovery decision.
 

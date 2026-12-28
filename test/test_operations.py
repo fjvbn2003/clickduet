@@ -272,7 +272,7 @@ class Recovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             st = {"name": "test", "node": 1, "role": "follow", "epoch": 4, "runtime": "docker"}
             Path(d, "state.json").write_text(json.dumps(st))
-            args = argparse.Namespace(name="test", conf=d, wipe=True, yes=True, new_volume=None)
+            args = argparse.Namespace(name="test", conf=d, wipe=True, yes=True, new_volume=None, accept_data_loss=False)
             def peer(st):
                 return {"role": "lead", "epoch": 3, "node": 2}, None
             def unexpected(*a, **kw):

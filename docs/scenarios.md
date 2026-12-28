@@ -381,6 +381,15 @@ offering the place before the old lead came back
 ([`dev-arm64-docker-late-rejoin-default-tries.log`](../test/results/dev-arm64-docker-late-rejoin-default-tries.log));
 clickduet raises the count, so it was still offering it, every 15 s by then.
 
+### s23 a part that only the old lead has
+
+Not part of the two runs above. The follow knows from the log about 50 rows it
+has not fetched when the lead is killed. After the promotion the new lead waits
+for them. `rejoin --wipe` on the old lead has to refuse, and `rejoin` has to
+deliver them. In a development run on 2026-12-29 (arm64, Docker) the new lead had
+100 of 150 rows 60 s after the promote. Keeper joined after 2.3 s and both
+replicas were complete after 4.6 s, with all 150 rows.
+
 ### s19 bundle and load
 
 | | Run 1 | Run 2 |

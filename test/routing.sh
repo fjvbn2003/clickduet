@@ -119,6 +119,25 @@ answers() {
 }
 # all LEAD WRITE READ STALE TEXT
 all() { answers /lead "$1" "$5"; answers /write "$2" "$5"; answers /read "$3" "$5"; answers /read-stale "$4" "$5"; }
+# behind a|b TEXT: a promoted node takes reads, or it waits for a part that only the other one has. That ends with a
+# `rejoin` there: the two servers have a Keeper each until then, and a replica without a session is never asked for a part.
+behind() {
+  local t
+  for _ in $(seq 120); do
+    t=$(curl -s -m 5 "http://$(addr "$1"):$HP/state" | python3 -c 'import json, sys
+s = json.load(sys.stdin)["read"]
+print("200" if s["ready"] else " ".join(s["reasons"]))' 2>/dev/null)
+    case $t in
+      200) ok "/read is 200 on $1: $2"; return ;;
+      lag_exceeded) ok "/read is closed on $1 for lag_exceeded alone: $2"
+        q "$1" -q "select type, new_part_name, num_tries, dateDiff('second', create_time, now()) from system.replication_queue where database = 'app' order by create_time limit 3 format TSV" |
+          sed 's/^/  | waits for (type, part, attempts, seconds): /'
+        return ;;
+    esac
+    sleep 0.5
+  done
+  bad "/read on $1: $2: ${t:-no answer}"
+}
 # kept|never PATH a|b SINCE TEXT
 kept() { local t; t=$($B kept "$WORK/watch.log" "$3" "$1" "$2") && ok "$1 on $2 stays 200 $4 ($t)" || bad "$1 on $2 $4: $t"; }
 never() { local t; t=$($B never "$WORK/watch.log" "$3" "$1" "$2") && ok "$1 on $2 is never 200 $4 ($t)" || bad "$1 on $2 $4: $t"; }
@@ -342,7 +361,8 @@ part_haproxy() {
 
   echo "  -- the link is back. The node with the higher epoch stays open"
   t0=$(ms); heal_a || bad "restore the link"
-  all a a a a "B is superseded"
+  answers /lead a "B is superseded"; answers /write a "B is superseded"; answers /read-stale a "B is superseded"
+  behind a "B is superseded"
   reasons b
   own b
   closed "the session that was open to B is closed" split "$t0"
@@ -353,6 +373,7 @@ part_haproxy() {
   # `rejoin` asks the lead once and stops without an answer. A link that was just restored can take longer than that.
   sees_peer b || bad "B does not reach A again"
   out=$(Mb rejoin --yes --wait "$REJOIN_WAIT" 2>&1) || bad "rejoin B: $out"
+  echo "$out" | grep 'Keeper joined' | sed 's/^ */  | /'
   all a both both both "back to normal, A leads"
   ends "back to normal, new inserts go to A" write a
   ends "back to normal, new reads go to either node" read any

@@ -166,8 +166,17 @@ To select a name, include the same unused `--new-volume NAME` on both
 commands. The old server volume remains. A host data directory is moved
 aside in the same parent directory. Check `previous_data` in `state.json`,
 storage capacity, mount ownership, monitoring and backup coverage. Regenerate
-units before enabling them. Only replicated tables can be seeded. Recover
-local tables and detached or missing data separately.
+units before enabling them.
+
+If this node still has data the lead needs, `rejoin` without `--wipe` first. A
+rebuild copies only what the lead has. It stops when the lead still waits for
+parts that only this node has, and names the tables. Add `--accept-data-loss`
+only if this node cannot deliver them any more, for example because its disk is
+gone. Rows that the old lead took and never announced to the new one are not
+counted. After a `rejoin` without `--wipe`, `salvage` finds them.
+
+Only replicated tables can be seeded. Recover local tables and detached or
+missing data separately.
 
 ## Before restoring traffic
 

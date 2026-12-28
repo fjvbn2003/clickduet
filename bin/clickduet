@@ -249,8 +249,14 @@ def server_xml(st, secret, rejoining=False):
   </distributed_ddl>
   <!-- A replicated table that finds no Keeper when the server starts tries again after this many seconds.
        The server default is 60. Measured: a restarted follow needed 67 s to catch up with the default
-       and 6 to 11 s with 5. -->
-  <merge_tree><initialization_retry_period>%(retry)d</initialization_retry_period>%(wrong)s</merge_tree>%(low)s
+       and 6 to 11 s with 5.
+       A part that only the other node has is asked for again after a pause that doubles with each failure, up to
+       60 s by default. A `rejoin` waits for these parts, so a long pause makes it that much longer. -->
+  <merge_tree>
+    <initialization_retry_period>%(retry)d</initialization_retry_period>
+    <max_postpone_time_for_failed_replicated_fetches_ms>5000</max_postpone_time_for_failed_replicated_fetches_ms>
+    <max_postpone_time_for_failed_replicated_merges_ms>5000</max_postpone_time_for_failed_replicated_merges_ms>
+    %(wrong)s</merge_tree>%(low)s
 </clickhouse>
 """ % {"v": VERSION, "d": DATA, "me": xml(hosts[str(st["node"])]), "inter": derive(secret, "interserver"),
        "node": st["node"], "role": st["role"], "epoch": st["epoch"], "keeper": xml(st["name"] + "-keeper"),
@@ -906,6 +912,20 @@ def replace_server_data(st, destination):
     return old
 
 
+def parts_only_here(st):
+    """[(table, parts)] that the peer knows from the log and still has to fetch from this node. Without them it
+    would replace each by an empty part once this replica is registered anew, and report nothing (measured)."""
+    rows = peer_sql(st, "SELECT database, table, count() FROM clusterAllReplicas('{peer}', system.replication_queue) "
+                        "WHERE type IN ('GET_PART', 'ATTACH_PART') AND source_replica = 'n%d' AND database != '%s' "
+                        "GROUP BY database, table ORDER BY database, table" % (st["node"], OWN_DB))
+    return [("%s.%s" % (db, table), int(n)) for db, table, n in rows]
+
+
+def fmt_parts(held):
+    more = ", and %d more table(s)" % (len(held) - 5) if len(held) > 5 else ""
+    return "%d part(s) (%s%s)" % (sum(n for _, n in held), ", ".join("%s: %d" % h for h in held[:5]), more)
+
+
 def preview_rejoin(st, args, peer=None):
     say("This node is n%d (%s, epoch %d)." % (st["node"], st["role"], st["epoch"]))
     if peer:
@@ -916,6 +936,10 @@ def preview_rejoin(st, args, peer=None):
     if args.wipe:
         say("Requested --wipe. A fresh data store will replace %s. Keep room for both copies." % st["data"])
         say("Only replicated tables can be seeded. Local data must be restored separately.")
+        say("Rows that only this node has are not added to the pair. They stay in the old data.")
+        held = parts_only_here(st) if peer else []
+        if held:
+            say("The lead still waits for %s from this node. A `rejoin` without --wipe delivers them." % fmt_parts(held))
     say("Nothing changed. Review the direction, then repeat with --yes to perform the rejoin.")
     return 1
 
@@ -2379,6 +2403,8 @@ def cmd_rejoin(args):
     st = load_state(args)
     if args.new_volume is not None and not args.wipe:
         die("--new-volume requires --wipe", 1)
+    if args.accept_data_loss and not args.wipe:
+        die("--accept-data-loss requires --wipe", 1)
     if container_state(st, st["name"])[0] != "running":
         if not args.yes:
             return preview_rejoin(st, args)
@@ -2422,6 +2448,12 @@ def cmd_rejoin(args):
     zk_paths = []
     if args.wipe:
         zk_paths = [r[0] for r in peer_sql(st, "SELECT DISTINCT zookeeper_path FROM clusterAllReplicas('{peer}', system.replicas)")]
+        # A part that is on its way right now is there a moment later.
+        if not args.accept_data_loss and not wait_for(lambda: not parts_only_here(st), min(args.wait, 10), 0.5):
+            die("the lead still waits for %s that only this node has. --wipe would leave the pair without these rows.\n"
+                "  Run `clickduet rejoin --yes` without --wipe, which delivers them. Rebuild afterwards if you still need to.\n"
+                "  If this node cannot deliver them any more, repeat with --accept-data-loss."
+                % fmt_parts(parts_only_here(st)), 1)
     current, _ = peer_facts(st)
     if not current or current != peer or load_state(args) != st:
         die("the peer or node configuration changed. Inspect both nodes before rejoining.", 1)
@@ -3055,6 +3087,8 @@ def main():
     p.add_argument("--yes", action="store_true", help="confirm this node will give up its Keeper state to follow the peer")
     p.add_argument("--wipe", action="store_true", help="retain the old server data and rebuild the replicated tables on fresh storage")
     p.add_argument("--new-volume", help="fresh volume name for --wipe on named volumes (default: generated unique name)")
+    p.add_argument("--accept-data-loss", action="store_true",
+                   help="with --wipe: go on although the lead still waits for parts that only this node has")
     p.add_argument("--no-seed", action="store_true")
     p.add_argument("--wait", type=int, default=900, help="seconds to wait for Keeper and for the queues (default 900)")
     p.add_argument("--start-timeout", type=int, default=180)

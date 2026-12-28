@@ -8,7 +8,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 # Check the whole selection before creating a sandbox or contacting the runtime.
-scenarios=(s01 s21 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s22 s20 s16 s17 s19)
+scenarios=(s01 s21 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s22 s20 s23 s16 s17 s19)
 [ "$#" -gt 0 ] || set -- "${scenarios[@]}"
 for requested in "$@"; do
   found=0
@@ -529,6 +529,36 @@ s20() { echo "== s20 the old lead returns long after the promote"
   [ "$(q a -q "select count() from app.w")" = 100 ] && ok "the old lead has the 50 rows that were written while it was away" || bad "rows on the old lead: $(q a -q "select count() from app.w") of 100"
   check "verify says IDENTICAL" Ma verify --wait 60
 }
+s23() { echo "== s23 a part that only the old lead has: rejoin --wipe refuses, rejoin delivers it"
+  local t0 out rc held times
+  fresh || return
+  q a -q "insert into app.w select number + 1, 'both' from numbers(100)"; synced 30
+  q b -q "system stop fetches app.w"
+  q a -q "insert into app.w select number + 1001, 'late' from numbers(50)"
+  waitq b "select count() from system.replication_queue where table = 'w' and type = 'GET_PART'" 1 30 >/dev/null || { bad "the follow does not know the part"; return; }
+  kill_node a; q b -q "system start fetches app.w"
+  waitq b "select sum(is_readonly) = count() from system.replicas" 1 90 >/dev/null
+  out=$(recover_b 2>&1) || { bad "promote: $(echo "$out" | tail -2 | tr '\n' ' ')"; return; }
+  # Until the old lead's session has ended, and long enough for the pauses between attempts to grow
+  sleep 60
+  echo "  60 s after the promote the new lead has $(q b -q "select count() from app.w") of 150 rows, $(q b -q "select max(absolute_delay) from system.replicas where table = 'w'") s behind"
+  blocked_voter || { bad "old voter could restart"; return; }
+  Ma up >/dev/null 2>&1; waitq a "select 1" 1 120 >/dev/null || { bad "the old lead's server does not answer"; return; }
+  out=$(Ma rejoin --wipe 2>&1); rc=$?
+  [ $rc = 1 ] && echo "$out" | grep -q 'still waits for 1 part(s) (app.w: 1)' && ok "the preview of rejoin --wipe names the part" || bad "preview: exit $rc: $out"
+  out=$(Ma rejoin --wipe --yes --new-volume "$RIG-b-reseed" 2>&1); rc=$?
+  held=$(q a -q "select count() from app.w")
+  [ $rc = 1 ] && echo "$out" | grep -q -- '--accept-data-loss' && [ "$held" = 150 ] && ! $CT volume inspect "$RIG-b-reseed" >/dev/null 2>&1 &&
+    ok "rejoin --wipe --yes refuses and changes nothing" || bad "rejoin --wipe --yes: exit $rc, $held rows here: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-400)"
+  t0=$(ms); out=$(Ma rejoin --yes --wait "$REJOIN_WAIT" 2>&1); rc=$?
+  [ $rc = 0 ] && ok "rejoin on the old lead: exit 0 after $(( $(ms) - t0 )) ms" || { bad "rejoin: $(echo "$out" | tail -4 | tr '\n' ' ' | cut -c1-400)"; keeper_says b; return; }
+  times=$(echo "$out" | sed -n 's/^ *Keeper joined after \([0-9.]*\) s\. Replicas active and queues empty after \([0-9.]*\) s.*/\1 \2/p')
+  echo "  Keeper joined after ${times% *} s, both replicas complete after ${times#* } s"
+  awk -v t="$times" 'BEGIN { split(t, v, " "); exit !(v[2] > 0 && v[2] - v[1] < 20) }' && ok "the part arrived within 20 s after Keeper had joined" || bad "the part took too long: $times"
+  [ "$(q a -q "select count() from app.w")/$(q b -q "select count() from app.w")" = 150/150 ] && ok "both nodes have all 150 rows" || bad "rows: $(q a -q "select count() from app.w") and $(q b -q "select count() from app.w") of 150"
+  check "verify says IDENTICAL" Ma verify --wait 60
+}
+
 s16() { echo "== s16 ON CLUSTER DDL while one node is down"
   local t0 out rc t
   fresh || return
