@@ -83,14 +83,17 @@ serve_up() {
 lost_probes() { grep -c '/lead: no (local_unavailable)' "$WORK/serve-a.log"; }
 # lose_probe: kill one runtime command of `serve` on A at a time, until it was the probe of A itself and not that of its peer
 lose_probe() {
-  local kid before
+  local kids before end=$((SECONDS + 60))
   before=$(lost_probes)
-  for _ in $(seq 600); do
-    kid=$(pgrep -P "$SERVE_A" | head -1)
-    if [ -z "$kid" ]; then sleep 0.02; continue; fi
-    kill -KILL "$kid" 2>/dev/null
-    sleep 0.4               # the repeated probe has ended by then
-    [ "$(lost_probes)" = "$before" ] || return 0
+  while [ "$SECONDS" -lt "$end" ]; do
+    # shellcheck disable=SC2207
+    kids=($(pgrep -P "$SERVE_A"))
+    if [ "${#kids[@]}" = 0 ]; then sleep 0.02; continue; fi
+    # Nothing on the command line tells the two apart. Look again before the probe of A can end: with a longer pause
+    # it fell into the pause every time in some runs, because both are asked every 2 s.
+    kill -KILL "${kids[RANDOM % ${#kids[@]}]}" 2>/dev/null
+    sleep 0.1
+    [ "$(lost_probes)" = "$before" ] || { sleep 0.4; return 0; }    # the repeated probe has ended by then
   done
   return 1
 }
@@ -315,7 +318,8 @@ part_haproxy() {
   own b
   t=$(ms); out=$(promote_side b) || bad "promote B: $out"
   echo "  plan and promote took $(( $(ms) - t )) ms"
-  all b b b b "B is promoted"
+  answers /lead b "B is promoted"; answers /write b "B is promoted"; answers /read-stale b "B is promoted"
+  behind b "B is promoted"
   ends "new inserts go to B" write b
   if [ -n "$HAPROXY" ]; then
     t=$($B moved "$WORK/clients.log" "$t0" a b) && ok "HAProxy: kill and promote, counted from the kill: $t" || bad "HAProxy: kill and promote: $t"

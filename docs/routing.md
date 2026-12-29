@@ -85,8 +85,9 @@ After a promotion the new lead may know of a part that only the old lead has. It
 then waits for it, the delay grows, and `/read` closes with `lag_exceeded`. Reads
 continue over `/read-stale`. The return of the old lead alone does not end this:
 until `rejoin` it uses its own Keeper, and the new lead does not ask it for the part.
-In a CI run with inserts all the time, this happened in 9 of 12 promotions behind a
-cut link. `/read` opens again when the `rejoin` is complete.
+In 36 CI runs with inserts all the time, this happened in 30 promotions behind a cut
+link and in 2 after the lead was killed. `/read` opens again when the `rejoin` is
+complete.
 
 ## What the checks of ClickHouse do not show
 
@@ -308,7 +309,7 @@ These are single trials:
 
 | Event | Clients behind HAProxy |
 | --- | --- |
-| Lead frozen | The open session was closed after 6.0 s. New reads went to the follow. |
+| Lead frozen | The open session was closed after 6.0 s. New reads went to the follow. In 36 later runs with Podman the session took 4.0 to 10.4 s, and in 2 of them longer than the 10 s for which the client waited. |
 | Lead killed, follow promoted by hand | 42 s without an accepted insert. The promotion took 27 s of that. |
 | Link cut | New reads went only to the lead. |
 | Two leads | 0 of 495 new inserts accepted. **A session opened before the promotion still wrote to the old lead.** |

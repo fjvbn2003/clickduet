@@ -275,7 +275,7 @@ def cmd_hold(port, log):
                     if not c.c.sock.recv(1):
                         raise ConnectionResetError("closed")
                 except socket.timeout:
-                    c.c.sock.settimeout(10)
+                    c.c.sock.settimeout(30)     # longer than HAProxy may take to close it, about 14 s when a node freezes
         except socket.timeout:
             f.write("%d timeout\n" % ms())
         except OSError:

@@ -41,6 +41,8 @@ P1=${CLICKDUET_PROBE_PORT_1:-19281}; P2=${CLICKDUET_PROBE_PORT_2:-19282}
 # old one back (p6 prints what the runtime does with an address that is not fixed).
 PROBE_SUBNET=10.97.1.0/24
 kip() { echo "10.97.1.1$1"; }
+# Both know the other one by a fixed entry in /etc/hosts, like the nodes of test/lib.sh. The name
+# service of the Podman network is not part of what this probe asks.
 
 clean() { ct_rm 3 ${RIG}-p-k1 ${RIG}-p-k2 ${RIG}-p-addr; $CT volume rm ${RIG}-p-k1-data ${RIG}-p-k2-data >/dev/null 2>&1; $CT network rm ${RIG}-p-net >/dev/null 2>&1; rm -rf "$D"; }
 srv() { # srv ID ROLE PORT -> one <server> line; Keeper N lives on host ${RIG}-p-kN
@@ -62,6 +64,8 @@ kcfg() { # kcfg ID "<server lines>"
       <operation_timeout_ms>10000</operation_timeout_ms>
       <session_timeout_ms>30000</session_timeout_ms>
       <raft_logs_level>information</raft_logs_level>
+      <!-- as clickduet sets it: with the default of 20 the promoted Keeper stops offering the old voter its place -->
+      <configuration_change_tries_count>100000</configuration_change_tries_count>
     </coordination_settings>
     <raft_configuration>
       $2
@@ -73,7 +77,7 @@ XML
 port_of() { [ "$1" = 1 ] && echo "$P1" || echo "$P2"; }
 krun() { local id=$1 mount_opts=ro; shift
   if [ "$CT" = podman ] && [ -e /sys/fs/selinux/enforce ]; then mount_opts=ro,Z; fi
-  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name "${RIG}-p-k$id" --hostname "${RIG}-p-k$id" --network ${RIG}-p-net --ip "$(kip "$id")" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
+  $CT run -d --tmpfs=/var/lib/clickhouse:ro --name "${RIG}-p-k$id" --hostname "${RIG}-p-k$id" --network ${RIG}-p-net --ip "$(kip "$id")" --add-host="${RIG}-p-k$((3 - id)):$(kip $((3 - id)))" -p "127.0.0.1:$(port_of "$id"):9181" --entrypoint /usr/bin/clickhouse \
     -v "${RIG}-p-k$id-data:/duet/keeper" -v "$D/conf-k$id:/etc/clickduet-keeper:$mount_opts" "$IMG" \
     keeper --config-file=/etc/clickduet-keeper/keeper.xml "$@" >/dev/null
 }
