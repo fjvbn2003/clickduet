@@ -1,6 +1,6 @@
 # clickduet
 
-[English](README.md) · [빠른 시작](#빠른-시작) · [모니터링과 복구](docs/operations.ko.md) · [Wiki](https://github.com/fjvbn2003/clickduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
+[English](README.md) · [그림으로 보기](#오류-319-뒤에-찾은-2번-행) · [빠른 시작](#빠른-시작) · [모니터링과 복구](docs/operations.ko.md) · [Wiki](https://github.com/fjvbn2003/clickduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
 **다른 서버에 ClickHouse 테이블 복제본을 유지합니다.** 각 서버에
 ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 투표하고
@@ -9,7 +9,7 @@ ClickHouse와 Keeper를 Podman 또는 Docker로 띄웁니다. Keeper 하나가 �
 
 [오류 319 직후 A에서 ID 두 개, B에서 한 개를 읽은 기록](https://fjvbn2003.github.io/duet-lab/cases/ko/clickduet.html). 재시도 없이도 빠졌던 행이 B에 도착했습니다. 다시 보내기 전에 원래 요청 ID로 양쪽의 행과 내용을 대조하세요. [설치 없이 재생](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse&lang=ko).
 
-## B는 언제 A보다 뒤처졌나요?
+## 복제본 두 곳에서 같은 ID 조회하기
 
 `main`에서 **Code → Download ZIP**을 선택하고 압축을 푼 `clickduet-main` 폴더에서 실행하세요. Git으로 받았다면 저장소 최상위 폴더를 사용하세요.
 
@@ -28,7 +28,15 @@ clickduet  기록 재생
 재연결  A=v2  B=v2  검사 통과
 ```
 
-B에는 최신 값이 없었습니다. 같은 행을 두 번 넣지 않도록 삽입을 재시도하기 전에 양쪽에서 해당 ID를 조회하세요. 마지막 줄에서 일치를 확인한 범위는 표본 한 건입니다.
+연결을 복구한 뒤에야 B에서도 `v2`가 보였습니다. 여기서 대조한 행은 한 건입니다. 삽입에 실패한 것처럼 보여도 같은 ID가 이미 저장됐을 수 있습니다.
+
+### 오류 319 뒤에 찾은 2번 행
+
+[![오류 319 뒤에 A에서 1번과 2번, B에서 1번만 조회됩니다.](docs/recovery.ko.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=clickduet&lang=ko&step=1)
+
+별도 실험에서 `insert_quorum=2`로 2번 행을 한 번만 보냈습니다. 클라이언트가 오류 319를 받았을 때 A에는 이미 2번이 있었고, 재시도 없이 B에도 같은 행이 생겼습니다. 재시도를 결정하기 전에 원래 요청 ID로 양쪽의 행 수와 값을 확인하세요.
+
+[직접 조작하기](https://fjvbn2003.github.io/duet-lab/flow.html?tool=clickduet&lang=ko&step=1) · [짧은 GIF 보기](https://fjvbn2003.github.io/duet-lab/animations/clickduet.ko.gif) · [복구 전 확인 순서](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions-KO)
 
 ## 배포 전 확인 사항
 

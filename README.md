@@ -1,6 +1,6 @@
 # clickduet
 
-[한국어](README.ko.md) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Wiki](https://github.com/fjvbn2003/clickduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
+[한국어](README.ko.md) · [Illustrated drill](#row-2-after-error-319) · [Quick start](#quick-start) · [Monitoring and recovery](docs/operations.md) · [Wiki](https://github.com/fjvbn2003/clickduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [![CI](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fjvbn2003/clickduet/actions/workflows/ci.yml)
 
 **Keep a second copy of ClickHouse tables on another server.** Each
 host runs ClickHouse and Keeper in Podman or Docker. One Keeper votes,
@@ -9,7 +9,7 @@ and recover inserts left on a returning server.
 
 [After error 319, A held two IDs and B held one](https://fjvbn2003.github.io/duet-lab/cases/clickduet.html). The missing insert reached B without a retry. Keep the request ID and check the actual rows on both sides before sending it again. [Replay the outage](https://fjvbn2003.github.io/duet-lab/?engine=clickhouse).
 
-## When did B fall behind A?
+## Look up the same row ID on both replicas
 
 On `main`, choose **Code → Download ZIP**. Open the extracted `clickduet-main` directory or the root of your clone.
 
@@ -28,7 +28,15 @@ partitioned  A=v2  B=v1  peer_unavailable
 reconnected  A=v2  B=v2  check passed
 ```
 
-B was missing the latest value. Before retrying an insert, look up its ID on both hosts to avoid duplicating it. The last line confirms that one sample matched.
+B showed `v2` only after the link recovered. The replay checks one row. A client error can still leave a row with that ID on disk.
+
+### Row 2 after error 319
+
+[![Error 319 leaves IDs 1 and 2 on A while B returns only ID 1.](docs/recovery.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=clickduet&lang=en&step=1)
+
+In a second trial with `insert_quorum=2`, we sent row 2 once. A already had the row when the client received error 319. B received it later without a retry. Check the row count and values for the original request ID on each host before resending.
+
+[Interactive walkthrough](https://fjvbn2003.github.io/duet-lab/flow.html?tool=clickduet&lang=en&step=1) · [Watch the GIF](https://fjvbn2003.github.io/duet-lab/animations/clickduet.gif) · [Recovery checklist](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions)
 
 ## Before you deploy
 
