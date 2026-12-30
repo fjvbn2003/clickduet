@@ -40,35 +40,26 @@ In a second trial with `insert_quorum=2`, we sent row 2 once. A already had the 
 
 ## Before you deploy
 
-> **Read this first.**
+> **Losing the voting Keeper can stop inserts.** The other server can
+> still answer `SELECT` while refusing `INSERT` on replicated tables.
+> The follower never promotes itself. A successful insert on the former
+> lead may be missing from the follower.
 >
-> - clickduet does **not** fail over by itself. When the server that holds
->   the voting Keeper (the *lead*) is lost, the other one (the *follow*) keeps
->   answering `SELECT` and refuses `INSERT` until an operator confirms
->   [manual recovery](docs/recovery.md).
-> - A promotion can lose acknowledged inserts. Keep independent client
->   records to identify missing writes.
-> - **Both sides can accept divergent writes** if the old voter is started
->   outside the guard or its fence is removed. Pause application traffic,
->   preserve both histories and inspect `rejoin` and `salvage` before repair.
->   New direct voting Keepers also block accidental runtime starts.
->   [Upgrade older containers](docs/operations.md#protect-a-stopped-voter)
->   and review the [startup and data tests](test/results/verify-scope.md).
->
+> Pause application writes, fence the old lead and preserve both histories.
+> Reconcile the client receipts before approving [manual recovery](docs/recovery.md).
+> Starting the old voter outside its guard can leave two writable histories.
+> Review [startup protection](docs/operations.md#protect-a-stopped-voter),
+> the [data checks](test/results/verify-scope.md) and the effects of
+> `rejoin` and `salvage` before bringing the old server back.
 
-> - The original benchmarks used two containers per site on one machine.
->   We also tested published ports, distributed DDL and systemd restarts
->   across two Linux guests. See [test coverage](#deployment-checks).
->
-> If you can get a third machine, even a small one, run a three-node Keeper
-> instead. That is the supported layout and it fails over without you.
+The initial benchmarks ran on one host. We checked published ports,
+distributed DDL and systemd restarts [on two Linux VMs](#deployment-checks).
 
 ## Who this is for
 
-You operate ClickHouse on premises. You were given two servers. You cannot
-use Kubernetes, there is no shared storage, and nobody will approve a third
-machine for a coordination service. You still want both servers to hold all
-the data and to keep serving when one of them dies.
+Use this layout when each of two servers must hold a ClickHouse replica
+and run its own Keeper. Plan for an operator to investigate a lost voter
+before resuming writes. The pair requires neither Kubernetes nor shared storage.
 
 ## Choosing a Keeper layout
 
