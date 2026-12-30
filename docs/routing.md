@@ -7,6 +7,31 @@ asks both nodes follows a [manual promotion](recovery.md) and a `rejoin` without
 new configuration. `serve` only reads. It never promotes a node, redirects a
 client or changes a setting.
 
+## Keeping writes closed after both servers recover
+
+The [HAProxy example below](#haproxy) follows the reported roles. If you
+require a separate decision before resuming traffic, start with the
+[Duet Lab approval exercise](https://github.com/fjvbn2003/duet-lab/blob/957ee88004d012a9788ded8b22fd4506c4ae1f8b/examples/approved_route/README.md). Only A can receive traffic. A failed
+check closes client sessions and never redirects them to B. The route stays
+`HELD` after both servers recover until an operator approves it.
+
+The exercise expects `/lead` to pass on A and to return 503 with `no: not_lead` on B.
+Both `/read` checks must pass. Inspect the replication queue and compare the rows
+you inserted on both servers before reopening.
+
+Prepare HAProxy 3.2.31 with Lua 5.4.9 as shown in the exercise. From the
+Duet Lab checkout, simulate the responses locally. Verify that a 61-second-old
+review number fails and that the open session ends on a fault. The second
+command prints a configuration with example addresses.
+
+```sh
+python3 -B examples/approved_route/rehearse.py clickduet A --expiry
+python3 -B examples/approved_route/config.py clickduet A --a 192.0.2.11 --b 192.0.2.12
+```
+
+Maintenance on either server interrupts this route. Block clients that
+can bypass the proxy separately.
+
 ## Routing is not fencing
 
 > - **Isolate the old lead before you promote**, as [recovery.md](recovery.md)
@@ -202,6 +227,9 @@ start the node. It needs no change after `promote` or `rejoin`.
 
 ## HAProxy
 
+> This example can resume traffic without a separate approval.
+> To require one, use the [single-destination exercise](#keeping-writes-closed-after-both-servers-recover).
+
 The file is [haproxy.cfg](../examples/routing/haproxy.cfg).
 
 > HAProxy was not installed where this was developed. The `routing` job in CI runs
@@ -209,6 +237,8 @@ The file is [haproxy.cfg](../examples/routing/haproxy.cfg).
 > `haproxy -c -f haproxy.cfg` and rehearse a promotion before you use it.
 
 ```text
+# Role checks only. This file does not require approval to resume connections.
+# See docs/routing.md for the operator-controlled route.
 global
     maxconn 4096
 

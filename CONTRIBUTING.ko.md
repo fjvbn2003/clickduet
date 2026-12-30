@@ -2,15 +2,35 @@
 
 [English](CONTRIBUTING.md) · [브랜치와 릴리스](BRANCHING.md) · [비공개 제보](SECURITY.md)
 
-첫 기여로 실패하는 테스트, 재현 가능한 예제, 번역이나 복구 실습 기록을 환영합니다.
-분산 DDL을 검증하거나 테스트한 Quadlet과 Podman 조합을 기록해 보세요.
+ClickHouse 서버가 멈췄는데 종료 상태가 `137`입니다. 다음 순서인
+Keeper도 멈춰야 할까요?
+
+## 두 번째 정지 요청이 나갔는지 확인하기
+
+저장소 최상위 폴더에서 [정지 순서 시험](test/test_quadlet_stop.py)을 실행하세요.
+Linux나 macOS에서 Python 3.9 이상이면 됩니다. 시험이 systemd와 Podman의
+응답을 흉내 내므로 실행 중인 서비스에는 요청을 보내지 않습니다.
+
+```sh
+python3 -B test/test_quadlet_stop.py -v -k stops_server_then_keeper -k ambiguous_stop
+```
+
+`self.stops`에는 **정지를 요청한 순서**가 남습니다.
+
+- 정상 종료가 확인되면 `["pair", "pair-keeper"]`입니다.
+- 서버가 137로 끝나거나, 다시 시작되거나, 상태 조회가 실패하면 `["pair"]`만 남습니다.
+  이때 [정지 도구](examples/stop-quadlet.py)는 실패를 알리고 Keeper에 손대지 않습니다.
+
+새 사례를 보탤 때는 `self.issue`에 상황을 하나 추가해 두 번째 호출이
+있었는지 확인하세요. [실제 장비에서의 순서](docs/operations.ko.md)는
+서비스 관리자가 재시작을 시도하는 경우까지 다룹니다.
 
 ## 시작하기
 
 1. [이슈 목록](https://github.com/fjvbn2003/clickduet/issues)에서 같은 작업을 확인하세요.
    사용한 버전, 명령, 예상 결과와 실제 결과를 합성 데이터로 적어 주세요.
 2. 포크의 최신 `main`에서 작은 작업 브랜치를 만드세요.
-3. 아래 오프라인 검사를 먼저 실행하고, 회귀 테스트가 실패하는지 본 뒤 수정하고 다시 실행하세요.
+3. 아래 오프라인 검사를 실행하세요. 버그를 고칠 때는 먼저 시험으로 재현하세요.
 4. 격리된 환경에서 변경 동작을 확인하고 원본의 `main`으로 PR을 보내세요.
    데이터에 미치는 영향, 테스트 결과, 이전 버전 호환성과 되돌리는 절차를 적어 주세요.
    초안 PR로 일찍 피드백을 받아도 좋습니다.

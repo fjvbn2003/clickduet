@@ -2,8 +2,28 @@
 
 [한국어](CONTRIBUTING.ko.md) · [Branches and releases](BRANCHING.md) · [Security](SECURITY.md)
 
-A useful first contribution can be a failing test, clearer example,
-translation or a brief account of a restore drill. Try a distributed DDL case or document a tested Quadlet and Podman combination.
+The ClickHouse server stopped with exit status `137`. Should Keeper be next?
+
+## Look for the second stop request
+
+Run the [shutdown tests](test/test_quadlet_stop.py) from the repository root
+with Python 3.9+ on Linux or macOS. The test supplies the systemd and
+Podman responses. No running service receives a request.
+
+```sh
+python3 -B test/test_quadlet_stop.py -v -k stops_server_then_keeper -k ambiguous_stop
+```
+
+`self.stops` lists the **requests made**, in order.
+
+- A confirmed clean stop yields `["pair", "pair-keeper"]`.
+- An exit status of 137, a restart or a failed status query leaves just
+  `["pair"]`. The [shutdown helper](examples/stop-quadlet.py) reports
+  failure and leaves Keeper alone.
+
+To cover a new case, add a response for `self.issue` and check whether
+the second call was made. The [operations guide](docs/operations.md)
+also covers interaction with the service manager on a real host.
 
 ## Start with a small reproduction
 
@@ -11,8 +31,8 @@ translation or a brief account of a restore drill. Try a distributed DDL case or
    Include the command, versions, expected behavior and the smallest
    synthetic fixture that demonstrates the problem.
 2. Fork the project and create a short-lived branch from current `main`.
-3. Run the offline checks below, add a failing regression and run them again
-   after the fix. Exercise the changed behavior on a disposable host.
+3. Run the offline checks below. For a bug, reproduce it in a test first,
+   then run the checks again after the fix. Exercise the changed behavior on a disposable host.
 4. Open a focused pull request against `main`. Describe the risk to existing
    data, test output, compatibility and how an operator can roll back.
    Drafts are welcome for early feedback.
