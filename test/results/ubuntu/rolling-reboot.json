@@ -1,0 +1,106 @@
+{
+  "engine": "clickhouse",
+  "tool": "clickduet",
+  "started": "2026-12-30T12:36:06+00:00",
+  "guests": 2,
+  "os": "Ubuntu 24.04",
+  "runtime": "rootless Podman 4.9.3",
+  "effective_policy": "operator-managed",
+  "quadlet": true,
+  "observations": [
+    {
+      "event": "migration",
+      "read_before_write": [
+        "v1",
+        "v1"
+      ],
+      "read_after_write": [
+        "v2",
+        "v2"
+      ],
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      },
+      "verified": true
+    },
+    {
+      "event": "reboot_b",
+      "read_before_write": [
+        "v2",
+        "v2"
+      ],
+      "read_after_write": [
+        "v3",
+        "v3"
+      ],
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      },
+      "verified": true,
+      "boot_id_changed": true,
+      "ssh_boot_id_observed_ms": 169353
+    },
+    {
+      "event": "reboot_a",
+      "read_before_write": [
+        "v3",
+        "v3"
+      ],
+      "read_after_write": [
+        "v4",
+        "v4"
+      ],
+      "check": {
+        "healthy": true,
+        "metrics": {
+          "lag_seconds": 0,
+          "local_lead": 1,
+          "queue_size": 0
+        },
+        "nodes": {
+          "local": true,
+          "peer": true
+        },
+        "reasons": [],
+        "schema": 1,
+        "tool": "clickduet"
+      },
+      "verified": true,
+      "boot_id_changed": true,
+      "ssh_boot_id_observed_ms": 18725
+    }
+  ],
+  "source_sha256": "1da96daf4b3da0799a5b84b6530b9e970210631bbe4f501b82d770c448a92bab",
+  "strict_boot": true,
+  "server_version": "26.8.61.11",
+  "pinned": "docker.io/clickhouse/clickhouse-server@sha256:3ae7c5fd68795510bed0e6dc38d6aeb7d54e60cea1732b16fc3ad787ab5036d6",
+  "source": "fdb09b529b3a6def866075b907717ce1c4b09629",
+  "finished": "2026-12-30T12:50:29+00:00",
+  "post_reboot_promtool": true,
+  "architecture": "amd64",
+  "transport": "WireGuard"
+}

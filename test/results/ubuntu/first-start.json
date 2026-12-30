@@ -1,0 +1,59 @@
+{
+  "source": "fdb09b529b3a6def866075b907717ce1c4b09629",
+  "before": {
+    "started": "2026-12-30T11:35:41+00:00",
+    "guests": 2,
+    "tool": "clickduet",
+    "os": "Ubuntu 24.04.5 LTS",
+    "runtime": "rootless Podman 4.9.3",
+    "phase": "before",
+    "a": {
+      "source_sha256": "1da96daf4b3da0799a5b84b6530b9e970210631bbe4f501b82d770c448a92bab",
+      "role": "lead",
+      "backend": "cni",
+      "dns_enabled": false,
+      "exit_status": 1,
+      "containers": 0,
+      "volumes": 0,
+      "config_created": false,
+      "keeper_named": true
+    },
+    "b": {
+      "source_sha256": "1da96daf4b3da0799a5b84b6530b9e970210631bbe4f501b82d770c448a92bab",
+      "role": "follow",
+      "backend": "cni",
+      "dns_enabled": false,
+      "exit_status": 1,
+      "containers": 0,
+      "volumes": 0,
+      "config_created": false,
+      "keeper_named": true
+    },
+    "finished": "2026-12-30T11:35:43+00:00"
+  },
+  "after": {
+    "started": "2026-12-30T11:36:19+00:00",
+    "guests": 2,
+    "tool": "clickduet",
+    "os": "Ubuntu 24.04.5 LTS",
+    "runtime": "rootless Podman 4.9.3",
+    "phase": "after",
+    "a": {
+      "source_sha256": "1da96daf4b3da0799a5b84b6530b9e970210631bbe4f501b82d770c448a92bab",
+      "role": "lead",
+      "backend": "cni",
+      "dns_enabled": true
+    },
+    "b": {
+      "source_sha256": "1da96daf4b3da0799a5b84b6530b9e970210631bbe4f501b82d770c448a92bab",
+      "role": "follow",
+      "backend": "cni",
+      "dns_enabled": true
+    },
+    "finished": "2026-12-30T11:36:20+00:00"
+  },
+  "installed": {
+    "dnsmasq-base": "2.91-0ubuntu0.24.04.2",
+    "golang-github-containernetworking-plugin-dnsname": "1.3.1+ds1-2ubuntu0.24.04.3"
+  }
+}

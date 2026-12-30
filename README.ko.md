@@ -270,6 +270,20 @@ Code: 242. ... Table is in readonly mode: replica_path=/clickhouse/tables/1/app/
 
 ## 시험 환경
 
+**첫 실행에서 ClickHouse가 Keeper를 찾지 못한다면** 두 호스트의
+[컨테이너 DNS](docs/operations.ko.md#podman-네트워크-점검)를 확인하세요.
+Ubuntu 24.04 최소 설치에서 Podman은 CNI를 사용했고 `dnsname` 플러그인이 없었습니다.
+[설치 전 검사를 추가하자](test/results/ubuntu/first-start.json) 두 곳 모두 설정과 컨테이너, 볼륨을 만들기 전에
+멈췄습니다. 플러그인을 설치하고 호스트마다 새 네트워크에서 확인했습니다.
+
+DNS가 동작한 뒤 [통신을 끊자](test/results/ubuntu/two-guest.json) 같은 ID를 조회해도
+A에서는 `v2`, B에서는 `v1`이 나왔습니다. 엄격한 부팅 검사를 켜고
+[B와 A를 차례로 재부팅](test/results/ubuntu/rolling-reboot.json)하는 시험도 했습니다.
+B에서 Podman이 `Up`이라고 표시한 뒤에도 ClickHouse가 한동안 시작 중이었습니다.
+`up`은 로컬 `SELECT 1`에 응답이 와야 상대를 확인합니다. 시간이 초과되면
+로그를 보존하고 디스크 사용 상태와 서버 로그를 먼저 살펴보세요. 쓰기를 다시 열기 전에는
+[필수 테이블을 비교](docs/operations.ko.md#필수-테이블-검증)하고 성공으로 응답한 요청과 대조하세요.
+
 | | |
 |---|---|
 | clickduet | 0.1.0 |

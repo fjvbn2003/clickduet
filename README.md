@@ -275,6 +275,22 @@ same `INSERT` came back after about 143 s and 120 s respectively (s04). Set
 
 ## Tested with
 
+**ClickHouse cannot find Keeper on the first start.** On a minimal Ubuntu
+24.04 installation, Podman used CNI with no `dnsname` plugin. Both
+[first attempts](test/results/ubuntu/first-start.json) stopped before creating
+a configuration, container or volume. After installing the plugin we tested
+fresh networks on each host. [Check your network](docs/operations.md#podman-network-check)
+before starting a new pair.
+
+With local DNS working, we [cut the link](test/results/ubuntu/two-guest.json)
+and read `v2` on A while B still returned `v1`. We also
+[rebooted B and then A](test/results/ubuntu/rolling-reboot.json)
+with strict boot checks enabled. On B, Podman showed `Up` while ClickHouse
+was still starting. `up` waits for a local `SELECT 1` before checking the peer.
+If that times out, keep the logs. Check disk activity and the server log
+before trying again. [Compare the tables you need](docs/operations.md#verify-the-expected-tables)
+and reconcile accepted writes before opening the route.
+
 | | |
 |---|---|
 | clickduet | 0.1.0 |
