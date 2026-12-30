@@ -29,13 +29,21 @@ Podman 4.9 and CNI, we installed
 network. For Netavark, check `aardvark-dns`. Installing a plugin may
 leave existing networks unchanged.
 
-A server must resolve `NAME-keeper` on its own host even during a
-partition. The flag alone cannot prove that lookup works. If you see
-`Cannot resolve any of provided ZooKeeper hosts`, check the container's
-resolver, its local network and Keeper before retrying. Keep any
-existing data and configuration. A DNS failure never authorizes a
-promotion. The test harness checks both local networks before starting
-either node. Run the check yourself before a manual `up`.
+On a new Podman node, `clickduet up` looks for `DNSEnabled=true` on at
+least one network shared by the server and Keeper (the default network
+or one of the `--network` arguments). If it cannot confirm that, it stops
+before saving the secret or starting either container. A network created
+during the attempt may still exist. After fixing the backend, try a new
+dedicated network. Keep the other options and add `--network NAME` to
+your original command.
+
+An existing node uses its saved configuration. Check DNS on both hosts
+before starting the pair. Even a `true` flag cannot tell you whether the
+server can resolve `NAME-keeper` during a partition. If you see
+`Cannot use any of provided ZooKeeper nodes`, check name resolution
+inside the server container, the local network and Keeper. Keep the
+data and configuration intact. A DNS error does not tell you which
+node should lead.
 
 ## Is replication healthy?
 

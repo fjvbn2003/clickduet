@@ -744,14 +744,29 @@ def remove(st, name, grace):
     stop_container(st["runtime"], name, grace)
 
 
-def ensure_network(st):
+def ensure_network(st, first_start=False):
+    # Only the server needs to resolve its local Keeper. A separate
+    # replication network may legitimately have container DNS disabled.
+    need_dns = first_start and st["runtime"] == "podman"
+    names = []
     for n in st["networks"]:
         net = n.split(",")[0].split(":")[0]
         net = net[5:] if net.startswith("name=") else net
+        if not net or net.startswith("-"):
+            die("expected a container network name")
+        names.append(net)
         if run([st["runtime"], "network", "inspect", net], timeout=30)[0] != 0:
             rc, _, err = run([st["runtime"], "network", "create", net], timeout=60)
             if rc != 0:
                 die("could not create network %s: %s" % (net, err.strip()))
+    if need_dns:
+        for net in names:
+            rc, out, _ = run(["podman", "network", "inspect", "--format", "{{.DNSEnabled}}", net], timeout=30)
+            if rc == 0 and out.strip() == "true":
+                return
+        die("cannot confirm Podman DNS on %s. ClickHouse needs to resolve %s-keeper. "
+            "Check the network backend and inspect a new DNS-enabled network before retrying. "
+            "No containers were started. Keep existing networks and data." % (", ".join(names), st["name"]), 1)
 
 
 def start_server(st, seconds=120):
@@ -1099,6 +1114,8 @@ def cmd_up(args):
             say("# then: clickduet join --name %s" % args.name)
             return 0
         cpu_check(args)
+        # Leave a failed first attempt retryable with a different network.
+        ensure_network(st, first_start=True)
         if st["role"] == "follow":
             # Preserve this requirement if the process dies before contacting the lead.
             st["needs_lead"] = True
@@ -1121,7 +1138,8 @@ def cmd_up(args):
     # let it serve diagnostic commands after a short initial wait. It still
     # has no vote. Normal startup and promotion regenerate the regular config.
     write_configs(st, inspecting=args.inspect_follow)
-    ensure_network(st)
+    if not fresh:
+        ensure_network(st)
     # The server first: it starts without Keeper (replicated tables are read-only until Keeper is there),
     # and it is how this node asks the peer which of the two is the lead now.
     start_server(st, args.start_timeout)

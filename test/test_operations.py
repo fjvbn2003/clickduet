@@ -397,6 +397,66 @@ class PublishedHosts(unittest.TestCase):
                 self.assertIn(option, render("quadlet"))
 
 
+class FreshNetwork(unittest.TestCase):
+    def attempt(self, results, runtime="podman", saved=False):
+        up = tool["cmd_up"]
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp, "conf")
+            state = dict(name="trial", runtime=runtime, role="lead", conf=str(conf),
+                         networks=list(results), epoch=1)
+            args = argparse.Namespace(name="trial", conf=str(conf), role="lead", image=None,
+                                      alone=False, peer_fenced=None, inspect_follow=False,
+                                      dry_run=False, start_timeout=10)
+            inspections = []
+            def run(cmd, timeout):
+                self.assertEqual(cmd[:3], [runtime, "network", "inspect"])
+                if "--format" in cmd:
+                    self.assertEqual(cmd[3:5], ["--format", "{{.DNSEnabled}}"])
+                    inspections.append(cmd[-1])
+                    return results[cmd[-1]]
+                return 0, "[]", ""
+
+            log = io.StringIO()
+            start = mock.Mock(side_effect=SystemExit(77))
+            configs = mock.Mock()
+            with mock.patch.dict(up.__globals__, run=run, load_state=lambda *a, **kw: state if saved else None,
+                                 cpu_check=mock.Mock(), new_state=lambda args: (state, "private-sample"),
+                                 unfinished_promotion=lambda st: False,
+                                 start_server=start, write_configs=configs), mock.patch("sys.stderr", log):
+                with self.assertRaises(SystemExit) as stop:
+                    up(args)
+            self.assertNotIn("private-sample", log.getvalue())
+            if stop.exception.code == 77:
+                configs.assert_called_once()
+                start.assert_called_once()
+                if not saved:
+                    self.assertEqual((conf / "secret").read_text(), "private-sample\n")
+            else:
+                self.assertEqual(stop.exception.code, 1)
+                self.assertFalse(conf.exists())
+                configs.assert_not_called()
+                start.assert_not_called()
+                self.assertIn("DNS", log.getvalue())
+                self.assertIn("trial-keeper", log.getvalue())
+                self.assertIn("trial-net", log.getvalue())
+            return stop.exception.code, inspections
+
+    def test_no_config_or_containers_without_a_positive_dns_answer(self):
+        for rc, value in [(0, "false"), (0, ""), (0, "true\nfalse"), (1, "true"), (124, "")]:
+            with self.subTest(rc=rc, value=value):
+                self.assertEqual(self.attempt({"trial-net": (rc, value, "private-sample")}),
+                                 (1, ["trial-net"]))
+
+    def test_one_shared_dns_network_is_enough(self):
+        results = {"transit": (0, "false\n", ""), "trial-net": (0, "true\n", "")}
+        self.assertEqual(self.attempt(results), (77, ["transit", "trial-net"]))
+
+    def test_podman_dns_flag_is_not_required_for_docker_or_recovery(self):
+        networks = {"trial-net": (0, "false", "")}
+        self.assertEqual(self.attempt(networks, runtime="docker"), (77, []))
+        self.assertEqual(self.attempt(networks, saved=True), (77, []))
+
+
 class FirstStart(unittest.TestCase):
     def test_unreachable_lead_preserves_every_unrelated_file_in_the_config_directory(self):
         up = tool["cmd_up"]
