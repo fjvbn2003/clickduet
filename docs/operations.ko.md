@@ -110,9 +110,27 @@ TTL, 프로젝션, 전체 DDL을 별도로 확인하세요.
 
 - `refreshable MaterializedView`: 주기적으로 갱신되는 뷰입니다. 한 노드에서만 돌리려는
   의도일 수 있습니다.
-- `local-source MaterializedView`: 읽는 테이블이 상대 노드에 없거나(한 노드에만 둔 Kafka
-  테이블 등) 시스템 테이블인 뷰입니다.
+- `local-source MaterializedView`로 표시되는 뷰는 읽는 테이블이 모두 시스템 테이블이거나
+  상대 노드에 없는 테이블입니다. 한 노드에만 있는 Kafka 테이블이 그 예입니다.
 - 그 밖의 객체와 사용자
+
+예를 들어 한쪽에만 있는 큐와 양쪽에 있는 `shop.orders`가 입력 목록에 함께 나온다면
+증분 뷰가 한쪽에만 있을 때 `verify`는 1로 끝납니다. 입력 목록의 행에서 테이블 이름이
+빠졌다면 `CANNOT COMPARE`와 종료 코드 2가 나옵니다. 양쪽 `system.tables`를 확인하고
+다시 비교한 뒤 어느 쪽에 쓸지 결정하세요.
+
+시나리오 `s12`에서 B의 디스크를 비우고 200만 행을 복구했습니다. 그런데
+`rejoin --wipe` 출력 끝에 두 줄이 남았습니다.
+
+```text
+app.n_mv     MaterializedView exists only on the peer
+app_reader                       user exists only on the peer
+```
+
+B에 뷰를 다시 만들자 `verify`가 `IDENTICAL`로 바뀌었습니다. `app_reader`는
+여전히 목록에 있었습니다. 행 수가 맞아도 앱에서 접속할 수 있는지, 새 INSERT가
+뷰의 대상 테이블에 반영되는지 따로 확인하세요. 이 시험에서는 `app.w`에 21행이
+있을 때 대상 테이블의 합계도 양쪽에서 21이었습니다.
 
 클라이언트가 follow를 쓰기 전에 빠진 항목을 만드세요. 뷰가 `DEFINER`로 사용자를 지정할 수
 있으므로 사용자부터 만듭니다. 두 노드가 켜져 있을 때 `CREATE USER IF NOT EXISTS ...

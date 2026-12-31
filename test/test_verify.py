@@ -216,6 +216,32 @@ class Coverage(unittest.TestCase):
                                "only": "here"}, result["not_replicated"])
                 self.assertEqual(self.verify(peer=[view, queue], sources=sources, tables=tables)[0], expected)
 
+    def test_partial_dependency_rows_never_explain_away_a_missing_view(self):
+        view = ("shop", "mv", "MaterializedView")
+        for sources, tables in (([("shop", "mv", "shop")], []),
+                                ([("shop", "mv", "", "orders")], []),
+                                ([("shop", "mv", "shop", "orders")], [("shop",)]),
+                                ([("shop", "mv", "shop", "orders")], [("shop", "")])):
+            for local, peer in (((view,), ()), ((), (view,))):
+                with self.subTest(local=local, sources=sources, tables=tables):
+                    rc, result, text = self.verify(*local, peer=peer, sources=sources, tables=tables)
+                    self.assertEqual((rc, result), (2, {"identical": False, "error": "cannot_compare"}))
+                    self.assertIn("CANNOT COMPARE", text)
+
+    def test_one_shared_source_is_enough_to_require_the_view(self):
+        view = ("shop", "mv", "MaterializedView")
+        sources = [("shop", "mv", "shop", "orders"), ("shop", "mv", "shop", "queue")]
+        for local, peer in (((view,), ()), ((), (view,))):
+            with self.subTest(local=local):
+                rc, result, _ = self.verify(*local, peer=peer, sources=sources)
+                self.assertEqual((rc, result["identical"]), (1, False))
+                self.assertEqual(result["not_replicated"][0]["kind"], "MaterializedView")
+
+    def test_empty_view_identity_is_not_a_valid_comparison(self):
+        for view in (("", "mv", "MaterializedView"), ("shop", "", "MaterializedView"), ("shop", "mv", "")):
+            with self.subTest(view=view):
+                self.assertEqual(self.verify(view)[0], 2)
+
     def test_other_objects_and_users_are_listed_without_a_failure(self):
         rc, result, text = self.verify(users=["app"], peer=[("shop", "hourly", "refreshable MaterializedView")])
         self.assertEqual((rc, result["identical"]), (0, True))

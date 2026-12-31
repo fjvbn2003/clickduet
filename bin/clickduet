@@ -1991,15 +1991,23 @@ APART_Q = ("SELECT database, name, if((database, name) IN (SELECT database, view
 ACCESS_Q = "SELECT '', name, '%s' FROM %%s"
 # Which table starts which view, from the node that has the view.
 SOURCES_Q = ("SELECT v.1, v.2, database, name FROM %s "
-             "ARRAY JOIN arrayZip(dependencies_database, dependencies_table) AS v")
-NAMES_Q = "SELECT database, name FROM %s"
+             "ARRAY JOIN arrayZip(dependencies_database, dependencies_table) AS v WHERE NOT is_temporary")
+NAMES_Q = "SELECT database, name FROM %s WHERE NOT is_temporary"
 LOCAL_VIEW = "local-source MaterializedView"
 
 
 def read_side(st, query, table, side):
     if side == "here":
-        return {tuple(r) for r in sql(st, query % ("system." + table))}
-    return {tuple(r) for r in peer_sql(st, query % ("clusterAllReplicas('{peer}', system." + table + ")"))}
+        rows = sql(st, query % ("system." + table))
+    else:
+        rows = peer_sql(st, query % ("clusterAllReplicas('{peer}', system." + table + ")"))
+    width = 4 if query == SOURCES_Q else 2 if query == NAMES_Q else 3
+    for row in rows:
+        # Users and roles have no database. A missing name in the table list
+        # could otherwise make a shared source look local.
+        if len(row) != width or not all(row if table == "tables" else row[1:]):
+            raise SqlError(side, "incomplete list of views, sources or users")
+    return {tuple(r) for r in rows}
 
 
 def apart(st, want=()):
@@ -2010,20 +2018,20 @@ def apart(st, want=()):
     found, sources = [], {}
     for query, table in queries:
         here, peer = (read_side(st, query, table, side) for side in ("here", "peer"))
-        if any(len(r) != 3 for r in here | peer):
-            raise SqlError("verification", "incomplete list of views and users")
         for db, name, kind in sorted(here ^ peer):
             if want and db not in want:
                 continue
             side, other = ("here", "peer") if (db, name, kind) in here else ("peer", "here")
             if kind == "MaterializedView":
                 if side not in sources:
-                    sources[side] = ({r[:2]: r[2:] for r in read_side(st, SOURCES_Q, "tables", side)},
-                                     read_side(st, NAMES_Q, "tables", other))
-                source = sources[side][0].get((db, name))
-                # Nobody can INSERT on the other node into a table it lacks, such as a Kafka consumer of one node.
-                # Each server fills its own system tables. An unknown source counts as a shared one.
-                if source and (source[0] in SYSTEM_DBS or source not in sources[side][1]):
+                    dependencies = {}
+                    for db_view, view, db_source, source in read_side(st, SOURCES_Q, "tables", side):
+                        dependencies.setdefault((db_view, view), set()).add((db_source, source))
+                    sources[side] = dependencies, read_side(st, NAMES_Q, "tables", other)
+                dependencies, names = sources[side]
+                inputs = dependencies.get((db, name))
+                # Only exempt a view if every known input is local. An unknown source counts as shared.
+                if inputs and all(src[0] in SYSTEM_DBS or src not in names for src in inputs):
                     kind = LOCAL_VIEW
             found.append(("%s.%s" % (db, name) if db else name, kind, side))
     return found

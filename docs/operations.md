@@ -118,9 +118,28 @@ incomplete table. View definitions are not compared. These are listed
 without a failure:
 
 - `refreshable MaterializedView`. Running it on one node can be intended.
-- `local-source MaterializedView`. The table it reads is missing on the other
-  node, such as a Kafka table on one node only, or is a system table.
+- `local-source MaterializedView`. Every reported input is a system
+  table or is absent on the other node, as with a local Kafka table.
 - Other objects and users.
+
+For example, suppose the dependencies list includes both a local queue
+and `shop.orders`. If both nodes have `shop.orders`, a missing incremental
+view still counts as a difference. If the list contains an incomplete
+row, `verify` exits 2 (`CANNOT COMPARE`). Check `system.tables` on both
+nodes and repeat the comparison before deciding where to write.
+
+In scenario `s12` we emptied B’s disks and got all two million rows back.
+Two lines remained at the end of `rejoin --wipe`.
+
+```text
+app.n_mv     MaterializedView exists only on the peer
+app_reader                       user exists only on the peer
+```
+
+After we recreated the view on B, `verify` said `IDENTICAL` and still
+listed `app_reader`. Check that the application can connect and that new
+inserts reach the view’s target table. In the test `app.w` held 21 rows
+and the sum in the target table was 21 on each node.
 
 Create what is missing before clients use the follow. Start with the users,
 because a view can name one as its `DEFINER`. With both nodes up, `CREATE USER

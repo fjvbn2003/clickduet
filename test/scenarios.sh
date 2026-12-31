@@ -425,7 +425,10 @@ view_missing() {
   for id in a b; do q $id -q "insert into app.w select number + 100, '$id' from numbers(10)"; done
   synced 60
   out=$(Mb verify --wait 30 2>&1); rc=$?
-  [ $rc = 0 ] && echo "$out" | grep -Eq 'app_reader +user exists only on the peer' && ok "with the view on B verify says IDENTICAL and still lists the user" || bad "verify with the view on B: exit $rc: $(echo "$out" | tail -2)"
+  [ "$rc" = 0 ] && [[ ${out##*$'\n'} == 'IDENTICAL: '* ]] &&
+    grep -Eq 'app_reader +user exists only on the peer' <<<"$out" &&
+    ok "with the view on B verify says IDENTICAL and still lists the user" ||
+    bad "verify with the view on B: exit $rc: $(tail -2 <<<"$out")"
   id=$(q a -q "select count() from app.w"); echo "  rows in app.w: $id, sum in the view's table: $(show 'select sum(n) from app.n')"
   [ "$(show 'select sum(n) from app.n')" = "A=[$id] B=[$id]" ] && ok "INSERTs on both nodes reached the view's table" || bad "the view's table misses rows"
   # Views that one node may have for itself: a refreshable one, one on a table only A has, one on a system table.
@@ -450,7 +453,10 @@ s12() { echo "== s12 the follow loses its disks and comes back empty"
   fresh || return
   q a -q "insert into app.t select number, toString(number) from numbers(2000000)"; synced 60
   with_view "on cluster duet" && q a -q "insert into app.w values (1, 'a')" && synced 30 || { bad "create the view and the user"; return; }
-  check "verify says IDENTICAL while both nodes have the view and the user" Ma verify --wait 30
+  out=$(Ma verify --wait 30 2>&1); rc=$?
+  [ "$rc" = 0 ] && [[ ${out##*$'\n'} == 'IDENTICAL: '* ]] &&
+    ok "verify says IDENTICAL while both nodes have the view and the user" ||
+    bad "verify before disk loss: exit $rc: $(tail -2 <<<"$out")"
   Mb down >/dev/null; $CT volume rm ${RIG}-b-data ${RIG}-b-keeper-data >/dev/null 2>&1
   out=$(Mb rejoin --wipe 2>&1); rc=$?
   if [ "$rc" = 1 ] && echo "$out" | grep -q -- '--yes' && ! $CT container inspect "$RIG-b" >/dev/null 2>&1; then
@@ -468,7 +474,11 @@ s12() { echo "== s12 the follow loses its disks and comes back empty"
     bad "missing retained or new volume"
   fi
   [ "$(q b -q 'select count() from app.t')" = 2000000 ] && ok "the follow has all 2000000 rows again ($(q b -q "select formatReadableSize(sum(bytes_on_disk)) from system.parts where database = 'app' and active"))" || bad "rows on the follow: $(q b -q 'select count() from app.t' 2>&1 | tail -1)"
-  check "status says HEALTHY" Mb status
+  # Keep the rejoin report for view_missing. HEALTHY describes replication, not the view or the user.
+  local status_text
+  status_text=$(Mb status 2>&1); rc=$?
+  [ "$rc" = 0 ] && [ "${status_text##*$'\n'}" = HEALTHY ] &&
+    ok "status says HEALTHY" || bad "status after rejoin: exit $rc: $(tail -2 <<<"$status_text")"
   view_missing "$out" "rejoin --wipe"
 }
 
