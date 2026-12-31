@@ -7,6 +7,18 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- `up` on a new follow and `rejoin` name the views, tables and SQL users that this
+  node lacks. `verify` lists them and exits 1 when only one node has a materialized
+  view on a table that both nodes have. Before, it reported IDENTICAL while INSERTs
+  on the rebuilt node did not reach the view's table. Refreshable views and views on
+  a table of one node are only listed. JSON output has a new array,
+  `not_replicated`. See
+  [Views, other tables and users](docs/operations.md#views-other-tables-and-users).
+- `up --image NEW` and `quadlet --image NEW` on an existing node are refused without
+  `--set-image`. `--set-image` needs `--image` and both containers removed. Before,
+  both kept the old containers and reported success. See
+  [Change the ClickHouse image](docs/operations.md#change-the-clickhouse-image).
+
 - Added `serve`, HTTP health checks for a load balancer. `/lead` and `/write` say
   where inserts may go, `/read` and `/read-stale` where reads may go. ClickHouse's
   own `/ping` and `/replicas_status` stay 200 on a follow that refuses inserts and

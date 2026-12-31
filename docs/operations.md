@@ -102,6 +102,54 @@ different Keeper path, a shared replica name or a count other than two.
 An attached replica can be offline. Check the actual Keeper endpoints,
 replication queues, TTL, projections and full DDL separately.
 
+### Views, other tables and users
+
+`up` on a new follow and `rejoin --wipe` create only the replicated tables of
+the lead. Materialized views, ordinary views, dictionaries, tables of other
+engines, SQL users and roles are not copied. The command names them in its
+last lines. `verify` lists every such object that only one node has. JSON
+output has them in `not_replicated`. Grants, quotas, row policies, settings
+profiles, SQL functions and named collections are neither copied nor listed.
+
+A materialized view on one node only makes `verify` exit 1 when the table it
+reads exists on both nodes. An INSERT on the other node does not reach the
+target table of the view, and replication then gives both nodes the same
+incomplete table. View definitions are not compared. These are listed
+without a failure:
+
+- `refreshable MaterializedView`. Running it on one node can be intended.
+- `local-source MaterializedView`. The table it reads is missing on the other
+  node, such as a Kafka table on one node only, or is a system table.
+- Other objects and users.
+
+Create what is missing before clients use the follow. Start with the users,
+because a view can name one as its `DEFINER`. With both nodes up, `CREATE USER
+IF NOT EXISTS ... ON CLUSTER duet` adds a user where it is missing. Use the
+same password and repeat its grants with `ON CLUSTER duet`.
+
+This prints the statement for a view on the lead. Run it on the follow:
+
+```sql
+SHOW CREATE TABLE app.daily_mv FORMAT TSVRaw;
+```
+
+It does not insert earlier rows as long as it has no `POPULATE`. A replicated
+target table already has its rows. For rows that a missing view skipped,
+compute the target table again from the source table.
+
+A view without `TO` keeps its rows in a table named `.inner_id.UUID`. If that
+table is not replicated, the view starts empty on the follow. If it is
+replicated, the follow already has the table and the statement above fails.
+Remove the follow's copy with ``DROP TABLE app.`.inner_id.UUID` SYNC``, on the
+follow only and while the lead has all rows. Then print the statement with
+its UUIDs on the lead and run it on the follow, which fetches the rows again:
+
+```sql
+SELECT create_table_query FROM system.tables
+WHERE database = 'app' AND name = 'daily_mv'
+SETTINGS show_table_uuid_in_table_create_query_if_not_nil = 1 FORMAT TSVRaw;
+```
+
 The reads are independent. A change followed by a reversal may be missed.
 Aggregate hashes can collide. Compare acknowledged writes and business
 invariants separately before resuming traffic. A match never changes the
@@ -196,6 +244,28 @@ actual processes, IDs, epochs, mounts and logs. Never create either
 directory by hand. Only the owner may use `rmdir` on a confirmed,
 abandoned empty directory. Stop if it is a link, changed or nonempty.
 A missing path or failed command cannot prove that a host is fenced.
+
+## Change the ClickHouse image
+
+`up` keeps the image that the node was set up with. It refuses another
+`--image` unless `--set-image` is given and both containers are removed.
+`CLICKDUET_IMAGE` is only the default of the first `up`.
+
+1. Check the pair with `status` and `verify`. Make a backup.
+2. On the follow run `down`, then `up --image NEW --set-image`. Wait for
+   `status` and `verify` to pass.
+3. Repeat on the lead. It takes no inserts while it restarts.
+
+If the new image cannot be pulled, `up` fails and the new name stays saved.
+Repeat it, or go back with `up --image OLD --set-image`.
+
+For Quadlet stop both units first, then write them again with
+`quadlet --image NEW --set-image`. `version` says when a container was made
+from another image than the saved one.
+
+Scenario s24 uses a second tag of the same image. A change of the ClickHouse
+version was not tested, and the Quadlet steps were not run. Read the release
+notes about running two versions together.
 
 ## Rehearse first
 

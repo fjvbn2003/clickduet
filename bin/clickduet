@@ -951,6 +951,7 @@ def preview_rejoin(st, args, peer=None):
     if args.wipe:
         say("Requested --wipe. A fresh data store will replace %s. Keep room for both copies." % st["data"])
         say("Only replicated tables can be seeded. Local data must be restored separately.")
+        say("Views, other tables and SQL users are not copied. The rejoin names what is missing here.")
         say("Rows that only this node has are not added to the pair. They stay in the old data.")
         held = parts_only_here(st) if peer else []
         if held:
@@ -1051,7 +1052,7 @@ def new_state(args):
     if not SECRET_RE.match(secret):
         die("the secret must be 16 to 128 characters from A-Z a-z 0-9 _ . - (make one with `clickduet secret`)")
     me, other = args.node_id, 3 - args.node_id
-    st = {"version": VERSION, "name": args.name, "runtime": args.runtime, "image": args.image, "node": me,
+    st = {"version": VERSION, "name": args.name, "runtime": args.runtime, "image": args.image or os.environ.get("CLICKDUET_IMAGE", DEFAULT_IMAGE), "node": me,
           "role": args.role, "epoch": 1,
           "hosts": {str(me): args.advertise, str(other): args.peer},
           "keeper_hosts": {str(me): args.advertise_keeper or args.advertise, str(other): args.peer_keeper or args.peer},
@@ -1093,6 +1094,24 @@ def check_inspection_start(st, args):
             die("cannot confirm retained storage %s. Do not initialize a new follow during recovery" % volume, 1)
 
 
+def change_image(st, args):
+    """An existing container keeps its image, so never accept another one silently."""
+    if args.set_image and not args.image:
+        die("--set-image needs --image NEW. This node uses the image %s." % st["image"], 1)
+    if not args.image or args.image == st["image"]:
+        return
+    if not args.set_image:
+        die("this node uses the image %s. To change it: `clickduet down`, then `up --image %s --set-image`.\n"
+            "  Change the follow first and check the pair, then the lead." % (st["image"], args.image), 1)
+    if not args.dry_run:
+        rc, out, _ = run([st["runtime"], "container", "ls", "-a", "--format", "{{.Names}}"], timeout=30)
+        if rc:
+            die("cannot list the containers, so the image %s stays. Check %s and retry." % (st["image"], st["runtime"]), 1)
+        if {st["name"], st["name"] + "-keeper"}.intersection(out.splitlines()):
+            die("this node's containers still exist with the image %s. Run `clickduet down` first." % st["image"], 1)
+    st["image"] = args.image
+
+
 def cmd_up(args):
     if not NAME_RE.match(args.name):
         die("--name must be a container name")
@@ -1125,8 +1144,7 @@ def cmd_up(args):
         if args.role and args.role != st["role"]:
             die("this node's state says it is the %s (epoch %d). Roles change with `promote` and `rejoin`, not with `up`."
                 % (st["role"], st["epoch"]))
-        if args.image and args.image != st["image"] and args.set_image:
-            st["image"] = args.image
+        change_image(st, args)
         if args.dry_run:
             say(" ".join(shlex.quote(c) for c in server_cmd(st)))
             say(" ".join(shlex.quote(c) for c in keeper_cmd(st)))
@@ -1260,6 +1278,8 @@ def cmd_join(args, st=None):
     say("node %d (%s, epoch %d) is up: ClickHouse replica n%d, Keeper %s on Raft port %d%s"
         % (st["node"], st["role"], st["epoch"], st["node"], "voter" if st["role"] == "lead" else "learner",
            raft_port(st["epoch"]), "; created %d table(s) the peer has" % seeded if seeded else ""))
+    if st["role"] == "follow":
+        tell_apart(st)
     return 0
 
 
@@ -1964,6 +1984,68 @@ def definition_diff(a, b):
     return reasons
 
 
+# What a new or rebuilt follow does not get from the peer. Storage tables of views (.inner) follow their view.
+APART_Q = ("SELECT database, name, if((database, name) IN (SELECT database, view FROM system.view_refreshes), "
+           "'refreshable MaterializedView', engine) "
+           "FROM %s WHERE engine NOT LIKE 'Replicated%%MergeTree' AND NOT is_temporary AND NOT startsWith(name, '.inner') AND " + USER_DBS)
+ACCESS_Q = "SELECT '', name, '%s' FROM %%s"
+# Which table starts which view, from the node that has the view.
+SOURCES_Q = ("SELECT v.1, v.2, database, name FROM %s "
+             "ARRAY JOIN arrayZip(dependencies_database, dependencies_table) AS v")
+NAMES_Q = "SELECT database, name FROM %s"
+LOCAL_VIEW = "local-source MaterializedView"
+
+
+def read_side(st, query, table, side):
+    if side == "here":
+        return {tuple(r) for r in sql(st, query % ("system." + table))}
+    return {tuple(r) for r in peer_sql(st, query % ("clusterAllReplicas('{peer}', system." + table + ")"))}
+
+
+def apart(st, want=()):
+    """Objects and SQL users that exist on one node only: (name, kind, "here" or "peer"). clickduet does not copy them."""
+    queries = [(APART_Q, "tables")]
+    if not want:
+        queries += [(ACCESS_Q % "user", "users"), (ACCESS_Q % "role", "roles")]
+    found, sources = [], {}
+    for query, table in queries:
+        here, peer = (read_side(st, query, table, side) for side in ("here", "peer"))
+        if any(len(r) != 3 for r in here | peer):
+            raise SqlError("verification", "incomplete list of views and users")
+        for db, name, kind in sorted(here ^ peer):
+            if want and db not in want:
+                continue
+            side, other = ("here", "peer") if (db, name, kind) in here else ("peer", "here")
+            if kind == "MaterializedView":
+                if side not in sources:
+                    sources[side] = ({r[:2]: r[2:] for r in read_side(st, SOURCES_Q, "tables", side)},
+                                     read_side(st, NAMES_Q, "tables", other))
+                source = sources[side][0].get((db, name))
+                # Nobody can INSERT on the other node into a table it lacks, such as a Kafka consumer of one node.
+                # Each server fills its own system tables. An unknown source counts as a shared one.
+                if source and (source[0] in SYSTEM_DBS or source not in sources[side][1]):
+                    kind = LOCAL_VIEW
+            found.append(("%s.%s" % (db, name) if db else name, kind, side))
+    return found
+
+
+def fmt_apart(found):
+    return ["  %-32s %s exists only %s" % (name, kind, "here" if side == "here" else "on the peer") for name, kind, side in found]
+
+
+def tell_apart(st):
+    """The last lines of a join: what the operator still has to create here before clients come back."""
+    try:
+        found = apart(st)
+    except SqlError as e:
+        say("  could not compare the views and users of both nodes (%s). Run `clickduet verify`." % e.short())
+        return
+    if found:
+        say("  Not copied, because only replicated tables are. Create it on the other node before clients use both:")
+        for line in fmt_apart(found):
+            say(line)
+
+
 def content(st, db, tbl, part_id, where):
     """(row count, order-independent hash of every row) of one partition, on this node or on the peer."""
     src = "%s.%s" % (qi(db), qi(tbl)) if where == "local" else "clusterAllReplicas('{peer}', %s, %s)" % (qi(db), qi(tbl))
@@ -2018,7 +2100,12 @@ def compare(st, want, required=()):
 
 
 def identical(res):
-    return not (res["only_here"] or res["only_peer"] or res["structure"] or res["diff"])
+    # An INSERT into a table of both nodes then has a different effect on each. See apart() for the exceptions.
+    return not (res["only_here"] or res["only_peer"] or res["structure"] or res["diff"] or one_sided_views(res))
+
+
+def one_sided_views(res):
+    return [name for name, kind, _ in res.get("apart", ()) if kind == "MaterializedView"]
 
 
 def required_table(text):
@@ -2034,6 +2121,7 @@ def cmd_verify(args):
     while True:
         try:
             res = compare(st, set(args.database or []), args.require_table)
+            res["apart"] = apart(st, set(args.database or []))
         except SqlError as e:
             if time.monotonic() >= end:
                 if args.json:
@@ -2054,8 +2142,11 @@ def cmd_verify(args):
                         "structure": [{"database": k[0], "table": k[1], "reasons": v}
                                       for k, v in res["structure"].items()],
                         "diff": {"%s.%s" % k: [list(x) for x in v] for k, v in res["diff"].items()},
+                        "not_replicated": [{"name": name, "kind": kind, "only": side} for name, kind, side in res["apart"]],
                         "partitions_same_rows_different_parts": res["files"]}))
         return 0 if good else 1
+    for line in fmt_apart(res["apart"]):
+        say(line)
     if good:
         say("IDENTICAL: %d tables, %d rows%s" % (res["tables"], res["rows"], (
             " (%d partition(s) hold the same rows in differently merged parts)" % res["files"]) if res["files"] else ""))
@@ -2069,8 +2160,10 @@ def cmd_verify(args):
     for k, v in sorted(res["diff"].items()):
         for part_id, text in v[:args.limit]:
             say("  %-32s partition %s: %s" % ("%s.%s" % k, part_id, text))
-    say("DIFFERENT: %d of %d tables" % (len(res["only_here"]) + len(res["only_peer"]) + len(res["structure"]) + len(res["diff"]),
-                                         res["tables"] + len(res["only_here"]) + len(res["only_peer"])))
+    views = len(one_sided_views(res))
+    say("DIFFERENT: %d of %d tables%s" % (len(res["only_here"]) + len(res["only_peer"]) + len(res["structure"]) + len(res["diff"]),
+                                           res["tables"] + len(res["only_here"]) + len(res["only_peer"]),
+                                           ", %d materialized view(s) on one node only" % views if views else ""))
     return 1
 
 
@@ -2455,6 +2548,7 @@ def cmd_rejoin(args):
                 save_state(st)
             say("this node already follows the peer at epoch %d. Both replicas are active." % st["epoch"])
             say("(`rejoin --wipe` plans a rebuild on fresh storage.)")
+            tell_apart(st)      # an interrupted rejoin may not have come to its last lines
             return 0
         # an earlier `rejoin` stopped waiting before the lead's Keeper had taken this node in
         say("this node's state says it follows the peer at epoch %d, but its Keeper is not a member of the"
@@ -2579,6 +2673,7 @@ def cmd_rejoin(args):
         say("  %d part(s) of this node are not in the peer's copy and were set aside (not deleted)." % len(d))
         say("  They hold rows the pair does not have, or rows it already has under another part name.")
         say("  `clickduet salvage` counts the rows in them that the tables do not have; `salvage --apply` inserts those.")
+    tell_apart(st)
     return 0
 
 
@@ -2851,6 +2946,8 @@ def cmd_quadlet(args):
     if args.alone or args.peer_fenced is not None:
         die("an isolated start is a one-time decision and cannot be saved in a unit")
     st = load_state(args, must=False)
+    if st is not None:
+        change_image(st, args)
     if st is None:
         st, secret = new_state(args)
         if not args.dry_run:
@@ -2948,6 +3045,11 @@ def cmd_version(args):
     say("runtime   %s %s" % (rt, out.strip() if rc == 0 else "(not answering)"))
     facts = image_facts(rt, image)
     say("image     %s%s" % (image, ", id %s, %s/%s" % (facts["id"], facts["os"], facts["arch"]) if facts else " (not in the local store)"))
+    if st:
+        rc, out, _ = run([rt, "container", "inspect", "--format", "{{.Config.Image}}", st["name"]], timeout=30)
+        # Podman records a short name with its registry in front.
+        if rc == 0 and not ("/" + out.strip()).endswith("/" + image):
+            say("          the container was made from %s. `clickduet down` and `up` replace it" % out.strip())
     if st and server_ready(st):
         say("server    ClickHouse %s (node n%d, %s, epoch %d)" % (sql(st, "SELECT version()")[0][0], st["node"], st["role"], st["epoch"]))
     elif facts:
@@ -3012,8 +3114,8 @@ def main():
         p.add_argument("--secret-file", help="file holding the secret both nodes share (see `clickduet secret`)")
         p.add_argument("--data", help="named volume or absolute host directory for the server (default: NAME-data)")
         p.add_argument("--keeper-data", help="the same for Keeper (default: NAME-keeper-data)")
-        p.add_argument("--image", default=image)
-        p.add_argument("--set-image", action="store_true", help="on a node that already has state: use --image from now on")
+        p.add_argument("--image", help="ClickHouse image (default: $CLICKDUET_IMAGE, else %s). Later only with --set-image" % DEFAULT_IMAGE)
+        p.add_argument("--set-image", action="store_true", help="on a node that already has state: use --image from now on. Run `down` first")
         p.add_argument("--network", action="append", help="container network for both containers, repeatable (default: NAME-net)")
         p.add_argument("--publish", action="append", help="first setup only, repeat for each port (default: 9000, 8123, 9009 on 127.0.0.1)")
         p.add_argument("--keeper-port", type=int, default=9181, help="127.0.0.1 port for Keeper's four-letter commands (default 9181)")

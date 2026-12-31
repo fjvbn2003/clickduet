@@ -176,7 +176,9 @@ gone. Rows that the old lead took and never announced to the new one are not
 counted. After a `rejoin` without `--wipe`, `salvage` finds them.
 
 Only replicated tables can be seeded. Recover local tables and detached or
-missing data separately.
+missing data separately. The last lines of `rejoin` name the views, tables
+and SQL users that this node lacks. [Create them](operations.md#views-other-tables-and-users)
+before clients come back.
 
 ## Before restoring traffic
 

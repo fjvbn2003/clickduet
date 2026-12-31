@@ -165,6 +165,65 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(SqlError):
             compare({}, set())
 
+    def verify(self, *local, peer=(), users=(), sources=(), tables=()):
+        """Run the command with these objects on each node, and these users on this one.
+        sources: (view database, view, table database, table). tables: more table names on both nodes."""
+        old = self.sql.side_effect, self.peer.side_effect
+
+        def lookup(plain, read, names):
+            def ask(state, query, **kwargs):
+                if "NOT LIKE 'Replicated" in query:
+                    return [list(r) for r in plain]
+                if "dependencies_table" in query:
+                    return [list(r) for r in sources]
+                if query.startswith("SELECT database, name FROM"):
+                    return [r[:2] for r in read(state, query)] + [list(r[:2]) for r in plain] + [list(t) for t in tables]
+                if "system.users" in query:
+                    return [["", n, "user"] for n in names]
+                return [] if "system.roles" in query else read(state, query, **kwargs)
+            return ask
+        self.sql.side_effect = lookup(local, old[0], users)
+        self.peer.side_effect = lookup(peer, old[1], ())
+        cmd, out = tool["cmd_verify"], {}
+        for form in ("json", "text"):
+            say = mock.Mock()
+            args = argparse.Namespace(wait=0, database=[], require_table=[], json=form == "json", limit=9)
+            with mock.patch.dict(cmd.__globals__, load_state=lambda _args: {}, say=say):
+                out["rc"] = cmd(args)
+            out[form] = "\n".join(c[0][0] for c in say.call_args_list)
+        self.sql.side_effect, self.peer.side_effect = old
+        return out["rc"], json.loads(out["json"]), out["text"]
+
+    def test_a_materialized_view_on_one_node_is_a_difference(self):
+        view = ("shop", "daily_mv", "MaterializedView")
+        rc, result, text = self.verify(view)
+        self.assertEqual((rc, result["identical"]), (1, False))
+        self.assertEqual(result["not_replicated"], [{"name": "shop.daily_mv", "kind": "MaterializedView", "only": "here"}])
+        self.assertIn("MaterializedView exists only here", text)
+        self.assertIn("1 materialized view(s) on one node only", text)
+        self.assertEqual(self.verify(view, peer=[view])[:2][0], 0)
+
+    def test_only_a_view_on_a_table_of_both_nodes_is_a_difference(self):
+        view, queue = ("shop", "mv", "MaterializedView"), ("shop", "queue", "Kafka")
+        for source, tables, expected in ((("shop", "orders"), (), 1), (("shop", "queue"), (), 0),
+                                         (("shop", "queue"), [("shop", "queue")], 1),
+                                         (("system", "query_log"), [("system", "query_log")], 0), ((), (), 1)):
+            sources = [("shop", "mv") + source] if source else ()
+            with self.subTest(source=source, tables=tables):
+                rc, result, text = self.verify(view, queue, sources=sources, tables=tables)
+                self.assertEqual((rc, result["identical"]), (expected, not expected))
+                self.assertIn({"name": "shop.mv", "kind": "MaterializedView" if expected else "local-source MaterializedView",
+                               "only": "here"}, result["not_replicated"])
+                self.assertEqual(self.verify(peer=[view, queue], sources=sources, tables=tables)[0], expected)
+
+    def test_other_objects_and_users_are_listed_without_a_failure(self):
+        rc, result, text = self.verify(users=["app"], peer=[("shop", "hourly", "refreshable MaterializedView")])
+        self.assertEqual((rc, result["identical"]), (0, True))
+        self.assertIn("shop.hourly", text)
+        self.assertIn("refreshable MaterializedView exists only on the peer", text)
+        self.assertRegex(text, "app +user exists only here")
+        self.assertIn("IDENTICAL", text)
+
     def test_command_never_reports_an_uncovered_selection_as_identical(self):
         cmd = tool["cmd_verify"]
         args = argparse.Namespace(wait=0, database=["typo"], require_table=[], json=True)

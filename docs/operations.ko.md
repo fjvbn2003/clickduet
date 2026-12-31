@@ -95,6 +95,51 @@ bin/clickduet verify --database shop --require-table shop.orders \
 등록돼 있어도 오프라인일 수 있습니다. 실제 Keeper 접속 대상과 복제 대기열,
 TTL, 프로젝션, 전체 DDL을 별도로 확인하세요.
 
+### 뷰와 다른 테이블, 사용자
+
+새 follow의 `up`과 `rejoin --wipe`는 lead의 복제 테이블만 만듭니다. 구체화된 뷰와 일반
+뷰, 딕셔너리, 다른 엔진의 테이블, SQL 사용자와 역할은 복사하지 않습니다. 명령은 마지막
+줄에 빠진 항목을 알려 줍니다. `verify`는 한쪽에만 있는 항목을 모두 보여 주며, JSON
+출력에서는 `not_replicated`에 들어갑니다. 권한(GRANT), 쿼터, 행 정책, 설정 프로필, SQL
+함수, named collection은 복사하지도 않고 알려 주지도 않습니다.
+
+구체화된 뷰(materialized view)가 한쪽에만 있고 그 뷰가 읽는 테이블은 양쪽에 있으면
+`verify`가 1로 끝납니다. 뷰가 없는 노드에 넣은 행은 뷰의 대상 테이블에 반영되지 않고, 그
+상태가 복제돼 양쪽 테이블에 똑같이 빠집니다. 뷰의 정의는 비교하지 않습니다. 다음 항목은
+실패로 처리하지 않고 목록에만 보여 줍니다.
+
+- `refreshable MaterializedView`: 주기적으로 갱신되는 뷰입니다. 한 노드에서만 돌리려는
+  의도일 수 있습니다.
+- `local-source MaterializedView`: 읽는 테이블이 상대 노드에 없거나(한 노드에만 둔 Kafka
+  테이블 등) 시스템 테이블인 뷰입니다.
+- 그 밖의 객체와 사용자
+
+클라이언트가 follow를 쓰기 전에 빠진 항목을 만드세요. 뷰가 `DEFINER`로 사용자를 지정할 수
+있으므로 사용자부터 만듭니다. 두 노드가 켜져 있을 때 `CREATE USER IF NOT EXISTS ...
+ON CLUSTER duet`을 실행하면 사용자가 없는 노드에만 추가됩니다. 비밀번호는 똑같이 지정하고,
+권한도 `ON CLUSTER duet`으로 다시 주세요.
+
+lead에서 아래 문장으로 뷰의 생성 문장을 출력해 follow에서 실행합니다.
+
+```sql
+SHOW CREATE TABLE app.daily_mv FORMAT TSVRaw;
+```
+
+`POPULATE`가 없으면 이전 행을 다시 넣지 않습니다. 대상이 복제 테이블이면 기존 행은 이미
+들어와 있습니다. 뷰가 없어서 빠진 행은 원본 테이블에서 대상 테이블을 다시 계산해야 합니다.
+
+`TO`가 없는 뷰는 `.inner_id.UUID`라는 테이블에 행을 저장합니다. 이 테이블이 복제 테이블이
+아니면 follow의 뷰는 빈 상태로 시작합니다. 복제 테이블이면 follow에 이미 만들어져 있어 위
+문장이 실패합니다. 이때는 lead에 모든 행이 있는 상태에서, follow에서만
+``DROP TABLE app.`.inner_id.UUID` SYNC``로 follow의 사본을 지웁니다. 그다음 lead에서 UUID가
+포함된 생성 문장을 출력해 follow에서 실행하면 행을 다시 받아 옵니다.
+
+```sql
+SELECT create_table_query FROM system.tables
+WHERE database = 'app' AND name = 'daily_mv'
+SETTINGS show_table_uuid_in_table_create_query_if_not_nil = 1 FORMAT TSVRaw;
+```
+
 두 서버는 따로 읽습니다. 중간에 변경한 후 되돌린 내용은 놓칠 수 있고 집계 해시가
 충돌할 수도 있습니다. 트래픽을 다시 열기 전에 승인한 쓰기 내역과 업무 규칙을
 별도로 대조하세요. 비교 결과로 쓰기 서버를 자동 전환하지 않습니다.
@@ -183,6 +228,27 @@ Podman에서 `up`으로 설치한 노드에 `quadlet`으로 유닛을 쓰면 상
 수동으로 만들지 마세요. 소유자가 방치된 빈 디렉터리임을 확인한 경우에만
 `rmdir`로 제거할 수 있습니다. 링크, 바뀐 경로나 내용물이 있으면 중단하세요.
 디렉터리가 없거나 명령이 실패했다는 사실만으로 서버 격리를 판단할 수 없습니다.
+
+## ClickHouse 이미지 바꾸기
+
+`up`은 노드를 처음 구성할 때 정한 이미지를 계속 씁니다. 다른 `--image`를 주면
+`--set-image`가 있고 두 컨테이너가 모두 제거된 상태일 때만 받아들입니다.
+`CLICKDUET_IMAGE`는 첫 `up`의 기본값으로만 쓰입니다.
+
+1. `status`와 `verify`로 두 노드를 확인하고 백업합니다.
+2. follow에서 `down`을 실행한 뒤 `up --image NEW --set-image`를 실행합니다. `status`와
+   `verify`가 통과할 때까지 기다립니다.
+3. lead에서 반복합니다. 재시작하는 동안에는 쓰기를 받지 못합니다.
+
+새 이미지를 받지 못하면 `up`이 실패하고 새 이름은 저장된 채로 남습니다. 다시 실행하거나
+`up --image OLD --set-image`로 되돌리세요.
+
+Quadlet에서는 먼저 두 유닛을 멈추고 `quadlet --image NEW --set-image`로 유닛을 새로
+씁니다. 저장된 이미지와 다른 이미지로 만든 컨테이너가 있으면 `version`이 알려 줍니다.
+
+시나리오 s24는 같은 이미지에 붙인 다른 태그를 씁니다. ClickHouse 버전을 바꾸는 시험은 하지
+않았고, Quadlet 절차도 실행하지 않았습니다. 두 버전을 함께 돌릴 때의 주의 사항은 릴리스 노트에서
+확인하세요.
 
 ## 먼저 연습하기
 

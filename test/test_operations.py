@@ -406,7 +406,7 @@ class FreshNetwork(unittest.TestCase):
                          networks=list(results), epoch=1)
             args = argparse.Namespace(name="trial", conf=str(conf), role="lead", image=None,
                                       alone=False, peer_fenced=None, inspect_follow=False,
-                                      dry_run=False, start_timeout=10)
+                                      dry_run=False, start_timeout=10, set_image=False)
             inspections = []
             def run(cmd, timeout):
                 self.assertEqual(cmd[:3], [runtime, "network", "inspect"])
@@ -476,6 +476,56 @@ class FirstStart(unittest.TestCase):
                     up(args)
             self.assertTrue(unrelated.exists(), "failed startup removed unrelated files")
             self.assertEqual(unrelated.read_text(), "user notes")
+
+
+class SavedImage(unittest.TestCase):
+    """An existing container keeps its image, so `up` must not accept another one and report success."""
+
+    def up(self, image, set_image, containers="", listed=0):
+        cmd = tool["cmd_up"]
+        st = dict(name="site", node=1, epoch=1, role="lead", conf="/none", runtime="docker", image="old:1")
+        args = argparse.Namespace(name="site", conf="/none", role=None, image=image, set_image=set_image, alone=False,
+                                  peer_fenced=None, inspect_follow=False, dry_run=False, start_timeout=3)
+        with mock.patch.dict(cmd.__globals__, load_state=lambda *a, **kw: st, write_configs=mock.Mock(),
+                             run=lambda *a, **kw: (listed, containers, ""), unfinished_promotion=lambda st: False,
+                             ensure_network=mock.Mock(), start_server=mock.Mock(side_effect=SystemExit(77))), \
+                mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+            cmd(args)
+        return stop.exception.code, st["image"], err.getvalue()
+
+    def test_another_image_is_refused_without_set_image(self):
+        code, image, err = self.up("new:2", False)
+        self.assertEqual((code, image), (1, "old:1"))
+        self.assertIn("up --image new:2 --set-image", err)
+        for same in (None, "old:1"):
+            self.assertEqual(self.up(same, False)[:2], (77, "old:1"))
+
+    def test_set_image_needs_absent_containers(self):
+        for left in ("site\n", "site-keeper\n"):
+            code, image, err = self.up("new:2", True, left)
+            self.assertEqual((code, image), (1, "old:1"))
+            self.assertIn("clickduet down", err)
+        self.assertEqual(self.up("new:2", True, "another\n")[:2], (77, "new:2"))
+        code, image, err = self.up("new:2", True, listed=1)
+        self.assertEqual((code, image), (1, "old:1"))
+        self.assertIn("cannot list the containers", err)
+
+    def test_set_image_without_an_image_is_refused(self):
+        with mock.patch.dict("os.environ", CLICKDUET_IMAGE="new:2"):
+            code, image, err = self.up(None, True)
+        self.assertEqual((code, image), (1, "old:1"))
+        self.assertIn("--set-image needs --image", err)
+
+    def test_version_accepts_a_short_name_and_reports_another_image(self):
+        cmd, said = tool["cmd_version"], mock.Mock()
+        for made_from, saved, differs in (("docker.io/ch/server:1", "ch/server:1", False), ("ch/server:1", "ch/server:1", False),
+                                          ("docker.io/ch/server:1", "ch/server:2", True)):
+            said.reset_mock()
+            with mock.patch.dict(cmd.__globals__, load_state=lambda *a, **kw: dict(name="site", runtime="podman", image=saved),
+                                 run=lambda *a, **kw: (0, made_from + "\n", ""), image_facts=lambda *a: None,
+                                 server_ready=lambda st: False, say=said):
+                cmd(argparse.Namespace(runtime="podman", image=None))
+            self.assertEqual("was made from" in str(said.call_args_list), differs)
 
 
 class Shutdown(unittest.TestCase):

@@ -146,6 +146,10 @@ CREATE TABLE app.events ON CLUSTER duet (ts DateTime, id UInt64, body String)
   ENGINE = ReplicatedMergeTree ORDER BY (ts, id);
 ```
 
+뷰와 사용자도 `ON CLUSTER duet`으로 만드세요. 나중에 합류하거나 다시 만든 follow에는
+복제 테이블만 생깁니다. `up`, `rejoin`, `verify`가
+[빠진 항목](docs/operations.ko.md#뷰와-다른-테이블-사용자)을 알려 줍니다.
+
 인터넷이 막힌 서버에는 이미지와 프로그램을 파일 하나로 가져갑니다. 연결된
 기계에서 `clickduet bundle`, 서버에서 `clickduet load`를 실행합니다. 장애 대응을
 포함한 전체 순서는 [examples/README.md](examples/README.md)에 있습니다.
@@ -174,7 +178,7 @@ epoch가 다르면 쓰기 요청을 차단하고 양쪽 서버를 확인합니�
 
 | 명령 | 하는 일 |
 |---|---|
-| `up` | 이 노드(서버와 Keeper)를 띄우고 한 쌍에 합류합니다. 그사이 상대가 승격되었으면 lead는 Keeper를 띄우지 않습니다. |
+| `up` | 이 노드(서버와 Keeper)를 띄우고 한 쌍에 합류합니다. 그사이 상대가 승격되었으면 lead는 Keeper를 띄우지 않습니다. `--image NEW --set-image`로 [이미지를 바꿉니다](docs/operations.ko.md#clickhouse-이미지-바꾸기). |
 | `check [--json] [--max-lag-seconds N]` | 읽기 전용 복제 상태 점검. `--prometheus` 출력도 지원합니다. |
 | `serve [--listen HOST:PORT]` | 로드 밸런서용 HTTP 상태 검사 `/lead`, `/write`, `/read`, `/read-stale`에 답합니다. 읽기만 합니다. [라우팅 안내](docs/routing.ko.md). |
 | `status` | 역할, epoch, Keeper 구성원, 읽기 전용 테이블, 복제 큐, 그리고 쿼럼 INSERT 한 건의 왕복 시간. 정상이면 0, 아니면 1로 끝납니다. |

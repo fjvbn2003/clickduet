@@ -45,6 +45,7 @@ class Rejoin(unittest.TestCase):
             ensure_network=self.attach,
             server_ready=lambda st: True,
             peer_sql=mock.Mock(return_value=[]),
+            apart=mock.Mock(return_value=[("app.daily_mv", "MaterializedView", "peer")]),
         )
         patches.start()
         self.addCleanup(patches.stop)
@@ -66,6 +67,17 @@ class Rejoin(unittest.TestCase):
         self.assertEqual(self.cmd(self.args), 1)
         self.assertIn("n2", self.out.getvalue())
         self.assertIn("epoch 2", self.out.getvalue())
+        self.attach.assert_not_called()
+
+    def test_repeating_a_finished_rejoin_still_names_what_is_missing(self):
+        self.state.return_value = ("running", 0)
+        self.args.yes = True
+        self.st.update(role="follow", epoch=2)
+        with mock.patch.dict(self.cmd.__globals__, keeper_members=lambda st: {st["node"]: "learner"},
+                             rejoin_ready=lambda *args: True):
+            self.assertEqual(self.cmd(self.args), 0)
+        self.assertIn("already follows", self.out.getvalue())
+        self.assertIn("app.daily_mv", self.out.getvalue())
         self.attach.assert_not_called()
 
     def test_wipe_refuses_while_the_lead_waits_for_parts_of_this_node(self):

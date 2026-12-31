@@ -8,7 +8,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 # Check the whole selection before creating a sandbox or contacting the runtime.
-scenarios=(s01 s21 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s22 s20 s23 s16 s17 s19)
+scenarios=(s01 s21 s13 s03 s04 s05 s06 s10 s11 s12 s14 s15 s22 s20 s23 s24 s16 s17 s19)
 [ "$#" -gt 0 ] || set -- "${scenarios[@]}"
 for requested in "$@"; do
   found=0
@@ -406,10 +406,51 @@ s11() { echo "== s11 the follow is away while the lead writes and merges"
   echo "  $(Ma verify)"
 }
 
+# with_view [CLUSTER]: a counter that a materialized view fills from app.w, and a user, here or ON CLUSTER
+with_view() {
+  local where=${1:-}
+  q a -q "create table app.n $where (k UInt8, n UInt64) engine = ReplicatedSummingMergeTree order by k" >/dev/null &&
+    q a -q "create materialized view app.n_mv $where to app.n as select 1 as k, count() as n from app.w group by k" >/dev/null &&
+    q a -q "create user app_reader $where" >/dev/null
+}
+# view_missing OUTPUT WHAT: B's join named the view and the user, `verify` fails, and the operator creates the view on B
+view_missing() {
+  local out rc id
+  echo "$1" | sed -n '/Not copied/,$p' | sed 's/^/         /'
+  echo "$1" | grep -Eq 'app\.n_mv +MaterializedView exists only on the peer' && echo "$1" | grep -Eq 'app_reader +user exists only on the peer' &&
+    ok "$2 names the view and the user it did not copy" || bad "$2 does not name the missing view and user"
+  out=$(Ma verify --wait 30 2>&1); rc=$?
+  [ $rc = 1 ] && echo "$out" | grep -q '1 materialized view(s) on one node only' && ok "verify fails while B lacks the view" || bad "verify without the view on B: exit $rc: $(echo "$out" | tail -2)"
+  q a -q "show create table app.n_mv format TSVRaw" >"$WORK/view.sql" && qin b --multiquery <"$WORK/view.sql" || { bad "create the view on B"; return 1; }
+  for id in a b; do q $id -q "insert into app.w select number + 100, '$id' from numbers(10)"; done
+  synced 60
+  out=$(Mb verify --wait 30 2>&1); rc=$?
+  [ $rc = 0 ] && echo "$out" | grep -Eq 'app_reader +user exists only on the peer' && ok "with the view on B verify says IDENTICAL and still lists the user" || bad "verify with the view on B: exit $rc: $(echo "$out" | tail -2)"
+  id=$(q a -q "select count() from app.w"); echo "  rows in app.w: $id, sum in the view's table: $(show 'select sum(n) from app.n')"
+  [ "$(show 'select sum(n) from app.n')" = "A=[$id] B=[$id]" ] && ok "INSERTs on both nodes reached the view's table" || bad "the view's table misses rows"
+  # Views that one node may have for itself: a refreshable one, one on a table only A has, one on a system table.
+  qin a --multiquery >/dev/null <<'SQL' || { bad "create the views that only A has"; return 1; }
+create materialized view app.each_hour refresh every 1 hour append to app.n as with 9 as g select g as k, count() as n from app.w;
+create table app.intake (k UInt8, n UInt64) engine = Null;
+create materialized view app.intake_mv to app.n as select k, n from app.intake;
+create materialized view app.log_mv to app.n as select 8 as k, count() as n from system.query_log group by k;
+SQL
+  synced 60
+  out=$(Mb verify --wait 30 2>&1); rc=$?
+  [ $rc = 0 ] && echo "$out" | grep -Eq 'app\.each_hour +refreshable Mat' && echo "$out" | grep -Eq 'app\.intake_mv +local-source Mat' &&
+    echo "$out" | grep -Eq 'app\.log_mv +local-source Mat' && ok "a refreshable view and views on tables of A alone are listed without a failure" || bad "views for one node: exit $rc: $(echo "$out" | tail -9)"
+  q b -q "create table app.intake (k UInt8, n UInt64) engine = Null"
+  Mb verify >"$WORK/verify.out" 2>&1; rc=$?
+  [ $rc = 1 ] && grep -Eq 'app\.intake_mv +MaterializedView exists' "$WORK/verify.out" && ok "verify fails once B takes INSERTs for a view it lacks" || bad "the source of a view on both nodes: exit $rc: $(tail -9 "$WORK/verify.out")"
+  q b -q "drop table app.intake"
+}
+
 s12() { echo "== s12 the follow loses its disks and comes back empty"
   local t0 out rc
   fresh || return
   q a -q "insert into app.t select number, toString(number) from numbers(2000000)"; synced 60
+  with_view "on cluster duet" && q a -q "insert into app.w values (1, 'a')" && synced 30 || { bad "create the view and the user"; return; }
+  check "verify says IDENTICAL while both nodes have the view and the user" Ma verify --wait 30
   Mb down >/dev/null; $CT volume rm ${RIG}-b-data ${RIG}-b-keeper-data >/dev/null 2>&1
   out=$(Mb rejoin --wipe 2>&1); rc=$?
   if [ "$rc" = 1 ] && echo "$out" | grep -q -- '--yes' && ! $CT container inspect "$RIG-b" >/dev/null 2>&1; then
@@ -428,7 +469,7 @@ s12() { echo "== s12 the follow loses its disks and comes back empty"
   fi
   [ "$(q b -q 'select count() from app.t')" = 2000000 ] && ok "the follow has all 2000000 rows again ($(q b -q "select formatReadableSize(sum(bytes_on_disk)) from system.parts where database = 'app' and active"))" || bad "rows on the follow: $(q b -q 'select count() from app.t' 2>&1 | tail -1)"
   check "status says HEALTHY" Mb status
-  check "verify says IDENTICAL" Ma verify --wait 60
+  view_missing "$out" "rejoin --wipe"
 }
 
 s14() { echo "== s14 planned change of roles: down on the lead, promote on the follow, rejoin"
@@ -556,6 +597,36 @@ s23() { echo "== s23 a part that only the old lead has: rejoin --wipe refuses, r
   echo "  Keeper joined after ${times% *} s, both replicas complete after ${times#* } s"
   awk -v t="$times" 'BEGIN { split(t, v, " "); exit !(v[2] > 0 && v[2] - v[1] < 20) }' && ok "the part arrived within 20 s after Keeper had joined" || bad "the part took too long: $times"
   [ "$(q a -q "select count() from app.w")/$(q b -q "select count() from app.w")" = 150/150 ] && ok "both nodes have all 150 rows" || bad "rows: $(q a -q "select count() from app.w") and $(q b -q "select count() from app.w") of 150"
+  check "verify says IDENTICAL" Ma verify --wait 60
+}
+
+s24() { echo "== s24 a follow that joins a lead with a view; another image"
+  local out rc second n
+  fresh || return
+  # The networks and the secret stay. The pair starts again from nothing, and the lead has the objects first.
+  Mb down >/dev/null; Ma down >/dev/null
+  $CT volume rm "$RIG-a-data" "$RIG-a-keeper-data" "$RIG-b-data" "$RIG-b-keeper-data" >/dev/null || { bad "empty volumes"; return; }
+  mv "$WORK/conf-a" "$WORK/old-conf-a" && mv "$WORK/conf-b" "$WORK/old-conf-b" || { bad "set the first pair aside"; return; }
+  node_up a --role lead >/dev/null || { bad "a new lead"; return; }
+  q a -q "create database app" && q a -q "create table app.w (id UInt64, src String) engine = ReplicatedMergeTree order by id" &&
+    with_view && q a -q "insert into app.w values (1, 'a')" || { bad "a lead with a view"; return; }
+  out=$(node_up b --role follow 2>&1); rc=$?
+  [ $rc = 0 ] || { bad "first up of the follow: $(echo "$out" | tail -2)"; return; }
+  wait_healthy || { bad "the pair"; return; }
+  view_missing "$out" "the first up"
+
+  used() { $CT inspect --format '{{.Config.Image}}' "$RIG-$1" "$RIG-$1-keeper" | sort -u; }
+  second=$(sandbox_image) || { bad "tag a second image"; return; }
+  for n in b a; do
+    out=$(Mn $n up --image "$second" 2>&1); rc=$?
+    [ $rc = 1 ] && echo "$out" | grep -q -- "--set-image" && ok "up --image NEW on $n is refused: $(echo "$out" | head -1 | cut -c1-160)" || bad "up --image NEW on $n: exit $rc: $out"
+    out=$(Mn $n up --image "$second" --set-image 2>&1); rc=$?
+    [ $rc = 1 ] && echo "$out" | grep -q 'clickduet down' && [ "$(used $n)" = "$IMG" ] && ok "--set-image next to existing containers is refused" || bad "--set-image on $n: exit $rc: $out"
+    Mn $n down >/dev/null
+    out=$(Mn $n up --image "$second" --set-image 2>&1); rc=$?
+    [ $rc = 0 ] && [ "$(used $n)" = "$second" ] && ok "after down both containers of $n use the new image" || bad "new image on $n: exit $rc, $(used $n): $(echo "$out" | tail -2)"
+    wait_healthy && ok "HEALTHY after $n" || bad "status after $n"
+  done
   check "verify says IDENTICAL" Ma verify --wait 60
 }
 

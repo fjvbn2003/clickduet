@@ -146,6 +146,10 @@ CREATE TABLE app.events ON CLUSTER duet (ts DateTime, id UInt64, body String)
   ENGINE = ReplicatedMergeTree ORDER BY (ts, id);
 ```
 
+Create views and users with `ON CLUSTER duet` too. A follow that joins later or
+is rebuilt gets only the replicated tables. `up`, `rejoin` and `verify` name
+[what is missing](docs/operations.md#views-other-tables-and-users).
+
 A server without internet access gets the image and the program from one
 file: `clickduet bundle` on a connected machine, `clickduet load` on the
 server. The whole sequence, including failures, is in
@@ -176,7 +180,7 @@ To try a partition on a disposable pair, run
 
 | Command | What it does |
 |---|---|
-| `up` | Start this node (server and Keeper) and join the pair. A lead whose peer was promoted meanwhile does not start Keeper. |
+| `up` | Start this node (server and Keeper) and join the pair. A lead whose peer was promoted meanwhile does not start Keeper. `--image NEW --set-image` [changes the image](docs/operations.md#change-the-clickhouse-image). |
 | `check [--json] [--max-lag-seconds N]` | Read-only replication checks. Also accepts `--prometheus`. |
 | `serve [--listen HOST:PORT]` | HTTP health checks for a load balancer: `/lead`, `/write`, `/read`, `/read-stale`. Read-only. [Routing](docs/routing.md). |
 | `status` | Roles, epochs, Keeper membership, read-only tables, queues, and one quorum insert timed end to end. Exit 0 healthy, 1 degraded. |

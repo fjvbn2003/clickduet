@@ -390,6 +390,16 @@ deliver them. In a development run on 2026-12-29 (arm64, Docker) the new lead ha
 100 of 150 rows 60 s after the promote. Keeper joined after 2.3 s and both
 replicas were complete after 4.6 s, with all 150 rows.
 
+### s24 a follow that joins a lead with a view, and another image
+
+Not part of the two runs above. A lead with a materialized view and a user gets
+its first follow. `up` has to name both, `verify` has to fail until the view
+exists on the follow, and INSERTs on both nodes must then reach the view's
+table. A refreshable view, a view on a table of A alone and a view on a system
+table must not fail `verify`. s12 checks the same after `rejoin --wipe`. After that
+both nodes change to a second tag of the image, the follow first. On 2026-12-31
+(UTC+9; x86_64, Docker) s12 and s24 passed all 27 checks in 2 of 2 runs.
+
 ### s19 bundle and load
 
 | | Run 1 | Run 2 |
